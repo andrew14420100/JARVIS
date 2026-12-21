@@ -11,3 +11,15 @@ venv/
 .vscode/
 .local/
 private/
+
+.venv-linux/
+node_modules/
+frontend/build/
+dist/
+build/
+*.spec.bak
+private/
+
+# Dati runtime JARVIS (memoria, audit, modelli scaricati)
+data/
+*.gguf

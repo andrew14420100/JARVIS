@@ -1,0 +1,4 @@
+# Copiare in deploy/Caddyfile e sostituire col dominio di Andrea.
+jarvis.example.com {
+    reverse_proxy jarvis-core:8765
+}

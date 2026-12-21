@@ -1,6 +1,23 @@
-# JARVIS
+# JARVIS — Personal Intelligence System
 
-JARVIS è un assistente locale per Windows progettato per usare modelli caricati in LM Studio come cervello. Il progetto separa il **corpo** di Jarvis (interfaccia, voce, strumenti e stati) dal modello AI, così da poter cambiare o instradare più modelli senza riscrivere la UI.
+JARVIS è l'assistente personale di Andrea: **cervello centralizzato nel cloud,
+operativo 24/7 anche a PC e dispositivi spenti**, con conversazione continua
+(voce e testo), memoria permanente di progetti e preferenze, multi-modello e
+multi-agente. Il programma sul PC Windows è un **client** con strumenti locali;
+il motore llama.cpp/CUDA locale è un acceleratore opzionale, mai una dipendenza.
+Nessun abbonamento o API a pagamento obbligatoria: rotazione automatica di
+provider gratuiti con quote tracciate (vedi `docs/PROVIDERS.md`), ultimo
+fallback modello locale proprio. LM Studio non è più una dipendenza.
+
+- Architettura: `docs/ARCHITECTURE.md` · Stato onesto: `docs/ROADMAP.md`
+- Deploy cloud gratuito: `deploy/oracle-free.md` · VPS: `deploy/vps.md`
+- Avvio client: `python -m jarvis.desktop_app` (GUI+PWA su `/api/system/ui`)
+- Le chiavi gratuite dei provider le crea Andrea e le inserisce solo
+  nell'ambiente del server (`.env.example`), mai in chat o nel repo.
+
+---
+
+## Runtime legacy (conservato)
 
 ## Stato attuale
 
