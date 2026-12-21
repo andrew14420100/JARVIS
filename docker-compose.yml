@@ -1,0 +1,30 @@
+services:
+  jarvis-core:
+    build: .
+    container_name: jarvis-core
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      # Obbligatorio per bind remoto: generarlo sul server, mai nel repo.
+      JARVIS_API_TOKEN: ${JARVIS_API_TOKEN:?Imposta JARVIS_API_TOKEN in .env}
+    volumes:
+      - jarvis-data:/app/data
+    ports:
+      - "127.0.0.1:8765:8765"
+    healthcheck:
+      test: ["CMD","python","-c","import urllib.request; urllib.request.urlopen('http://127.0.0.1:8765/healthz', timeout=4)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+  caddy:
+    image: caddy:2-alpine
+    profiles: ["tls"]
+    restart: unless-stopped
+    depends_on: [jarvis-core]
+    ports: ["80:80", "443:443"]
+    volumes:
+      - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+volumes:
+  jarvis-data:
+  caddy-data:
