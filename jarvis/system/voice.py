@@ -262,9 +262,18 @@ class FasterWhisperSTT:
         try:
             with self._lock:
                 model = self._load()
-                wav = pcm16_to_wav(resample_pcm16(pcm, sample_rate, 16000), 16000)
+                pcm16k = resample_pcm16(pcm, sample_rate, 16000)
+                source: Any = io.BytesIO(pcm16_to_wav(pcm16k, 16000))
+                try:
+                    # Array float32 diretto: evita decode_audio/PyAV (fragile
+                    # tra versioni) e il giro WAV; fallback BytesIO dichiarato.
+                    import numpy as np  # type: ignore
+                    source = (np.frombuffer(pcm16k, dtype=np.int16)
+                              .astype(np.float32) / 32768.0)
+                except Exception:
+                    pass
                 segments, _info = model.transcribe(
-                    io.BytesIO(wav), language=self.language, vad_filter=True,
+                    source, language=self.language, vad_filter=True,
                     beam_size=1)
                 text = "".join(s.text for s in segments).strip()
             self.last_latency_ms = round((time.time() - t0) * 1000)
@@ -389,6 +398,86 @@ class DeclaredFallbackTTS:
         return None
 
     __call__ = synthesize_8k
+
+
+# --------------------------------------------------------------------------
+# Misure e robustezza microfono (ciclo 3)
+# --------------------------------------------------------------------------
+
+def normalize_text_it(text: str) -> list[str]:
+    """Normalizzazione IT per WER: minuscole, accenti e punteggiatura via."""
+    import unicodedata
+    s = unicodedata.normalize("NFKD", (text or "").lower())
+    s = "".join(c for c in s if not unicodedata.combining(c))
+    return re.sub(r"[^a-z0-9 ]", " ", s).split()
+
+
+def word_error_rate(reference: str, hypothesis: str) -> float:
+    """WER reale (Levenshtein su parole normalizzate); 0 = trascrizione esatta."""
+    ref, hyp = normalize_text_it(reference), normalize_text_it(hypothesis)
+    if not ref:
+        return 0.0 if not hyp else 1.0
+    row = list(range(len(hyp) + 1))
+    for i, rw in enumerate(ref, 1):
+        prev, row[0] = row[0], i
+        for j, hw in enumerate(hyp, 1):
+            cur = row[j]
+            row[j] = min(row[j] + 1, row[j - 1] + 1, prev + (rw != hw))
+            prev = cur
+    return row[len(hyp)] / len(ref)
+
+
+def normalize_gain_pcm16(pcm: bytes, target_rms: float = 0.12,
+                         max_gain: float = 12.0) -> bytes:
+    """Alza il livello di un microfono ovattato/debole (es. Sound Blaster
+    con soppressione aggressiva) prima di VAD/STT, senza saturare: guadagno
+    limitato e picco clampato a 0.98. Silenzio resta silenzio."""
+    samples = pcm16_samples(pcm)
+    if not samples:
+        return pcm
+    rms = math.sqrt(sum(s * s for s in samples) / len(samples)) / 32768.0
+    if rms < 1e-4:
+        return pcm
+    gain = min(max_gain, target_rms / rms)
+    if gain <= 1.05:
+        return pcm
+    peak = max(abs(s) for s in samples) / 32768.0
+    if peak * gain > 0.98:
+        gain = 0.98 / peak
+    return samples_to_pcm16(s * gain for s in samples)
+
+
+class LatencyTracker:
+    """Latenze voce misurate (ms): ultimo, media, campioni. Nessun numero
+    inventato: finché non c'è una misura, i campi restano None."""
+
+    def __init__(self) -> None:
+        self.samples = 0
+        self.last_ms: float | None = None
+        self._avg: float | None = None
+
+    def record(self, ms: float) -> dict:
+        self.samples += 1
+        self.last_ms = round(ms)
+        self._avg = ms if self._avg is None else \
+            self._avg + (ms - self._avg) / self.samples
+        return self.status()
+
+    def status(self) -> dict:
+        return {"samples": self.samples, "last_ms": self.last_ms,
+                "avg_ms": None if self._avg is None else round(self._avg)}
+
+
+def synthesize_stream(tts: Any, text: str):
+    """TTS progressivo per frasi: yield (frase, pcm16|None, latenza_ms).
+
+    JARVIS inizia a parlare alla prima frase mentre le altre si sintetizzano.
+    Se il motore è il fallback dichiarato, pcm è None e il chiamante lo dice.
+    """
+    for sentence in split_sentences(text):
+        t0 = time.time()
+        pcm = tts.synthesize_pcm16(sentence)
+        yield sentence, pcm, round((time.time() - t0) * 1000)
 
 
 def default_stt() -> FasterWhisperSTT:

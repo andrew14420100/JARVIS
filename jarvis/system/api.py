@@ -421,13 +421,95 @@ def orch_runs(limit: int = 50, status: str | None = None): return {"runs": core.
 def orch_submit(body: RunIn):
     return core.orchestrator.submit(body.agent, body.goal, run_at=body.run_at, idempotency_key=body.idempotency_key)
 @router.get("/orchestrator/runs/{run_id}")
-def orch_get(run_id: int):
+def orch_get(run_id: str):
     out = core.orchestrator.get_run(run_id)
     if not out: raise HTTPException(404, "Run inesistente.")
     return out
 @router.post("/orchestrator/runs/{run_id}/execute")
-def orch_execute(run_id: int, confirmation_token: str = ""):
+def orch_execute(run_id: str, confirmation_token: str = ""):
     return core.orchestrator.execute_run(run_id, confirmation_token=confirmation_token)
+@router.get("/orchestrator/plan-schema")
+def orch_plan_schema():
+    from .autonomy import PLAN_SCHEMA
+    return {"schema": PLAN_SCHEMA, "planner": core.orchestrator.status()}
+@router.post("/orchestrator/plan")
+def orch_plan(body: RunIn):
+    """Piano dinamico a secco: nessuna esecuzione, solo piano validato."""
+    return core.orchestrator.plan_goal(body.agent, body.goal)
+@router.get("/orchestrator/runs/{run_id}/events")
+def orch_run_events(run_id: str, after_seq: int = 0, limit: int = 200):
+    """Polling eventi run con seq monotono (incarichi/tool/errori/deleghe)."""
+    if not core.orchestrator.get_run(run_id, with_steps=False):
+        raise HTTPException(404, "Run inesistente.")
+    return core.orchestrator.run_events_list(run_id, after_seq, limit)
+@router.get("/orchestrator/runs/{run_id}/events/stream")
+def orch_run_events_stream(run_id: str, after_seq: int = 0, timeout: float = 30.0):
+    """SSE eventi run: replay da after_seq, poi tempo reale fino a fine run."""
+    if not core.orchestrator.get_run(run_id, with_steps=False):
+        raise HTTPException(404, "Run inesistente.")
+    import time as _time
+    def gen():
+        seq, deadline = after_seq, _time.time() + max(1.0, min(timeout, 120.0))
+        while True:
+            out = core.orchestrator.run_events_list(run_id, seq, 200)
+            for ev in out["events"]:
+                seq = ev["seq"]
+                yield (f"id: {ev['seq']}\nevent: {ev['type']}\n"
+                       f"data: {json.dumps(ev, ensure_ascii=False)}\n\n")
+            if out["run_status"] in ("completed", "failed", "cancelled",
+                                     "awaiting_confirmation") \
+                    and seq >= out["latest_seq"]:
+                yield "event: stream.end\ndata: {}\n\n"
+                return
+            if _time.time() >= deadline:
+                yield ": heartbeat timeout\n\n"
+                return
+            _time.sleep(0.25)
+    return StreamingResponse(gen(), media_type="text/event-stream",
+                             headers={"Cache-Control": "no-cache",
+                                      "X-Accel-Buffering": "no"})
+# Memoria agenti: correzioni/preferenze/esiti con provenienza (CRUD)
+@router.get("/agent-memory")
+def agent_memory_list(kind: str | None = None, agent: str | None = None,
+                      q: str | None = None, limit: int = 100):
+    if q:
+        return {"items": core.orchestrator.agent_memory.search(
+            q, agent=agent or "", limit=limit)}
+    return {"items": core.orchestrator.agent_memory.list(
+        kind=kind, agent=agent, limit=limit),
+        "stats": core.orchestrator.agent_memory.stats()}
+class AgentMemoryIn(BaseModel):
+    kind: str = "preference"; content: str; agent: str = ""
+    source: str = "andrea"; context: str = ""
+class AgentMemoryPatch(BaseModel):
+    content: str | None = None; kind: str | None = None
+    confidence: float | None = None; status: str | None = None
+@router.post("/agent-memory")
+def agent_memory_add(body: AgentMemoryIn):
+    try:
+        return core.orchestrator.learn(
+            body.kind, body.content, agent=body.agent,
+            source=body.source, context=body.context)
+    except ValueError as e: raise HTTPException(400, str(e))
+@router.get("/agent-memory/{lid}")
+def agent_memory_get(lid: int):
+    out = core.orchestrator.agent_memory.get(lid)
+    if not out: raise HTTPException(404, "Apprendimento inesistente.")
+    return out
+@router.patch("/agent-memory/{lid}")
+def agent_memory_patch(lid: int, body: AgentMemoryPatch):
+    try:
+        out = core.orchestrator.agent_memory.update(
+            lid, content=body.content, kind=body.kind,
+            confidence=body.confidence, status=body.status)
+    except ValueError as e: raise HTTPException(400, str(e))
+    if not out: raise HTTPException(404, "Apprendimento inesistente.")
+    return out
+@router.delete("/agent-memory/{lid}")
+def agent_memory_delete(lid: int, confirmation_token: str = ""):
+    ok, why = core.security.authorize("delete_memory", Permission.DESTRUCTIVE, confirmation_token)
+    if not ok: return {"ok": False, "error": why, "needs_confirmation": True}
+    return {"ok": core.orchestrator.agent_memory.delete(lid)}
 @router.post("/orchestrator/process-due")
 def orch_process_due(): return core.process_agent_due()
 @router.get("/memory/contradictions")

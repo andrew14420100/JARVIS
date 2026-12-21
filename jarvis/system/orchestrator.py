@@ -1,23 +1,30 @@
 """Orchestratore persistente JARVIS: run/step con checkpoint, lease, retry.
 
-Un incarico è una `run` SQLite con passi (`orch_steps`) pianificati, eseguiti
-tramite il ToolRegistry, osservati e verificati deterministicamente (record
-riletto, file riletto, exit code). Se un passo fallisce in modo ritentabile si
-riprova con backoff; i passi già completati non si rieseguono mai (checkpoint
-+ chiavi di idempotenza nei tool), quindi una run sopravvive al riavvio del
-processo: le run `working` con lease scaduto tornano in coda
-(`recover_stale`) e riprendono dal passo giusto.
+Un incarico è una `run` SQLite con nodi (`orch_steps`) di un piano DAG,
+eseguiti tramite il ToolRegistry (17 tool, permessi/autonomia/conferme),
+osservati e verificati. I nodi indipendenti girano in parallelo nella stessa
+ondata; i nodi già completati non si rieseguono mai (checkpoint + chiavi di
+idempotenza nei tool), quindi una run sopravvive al riavvio del processo: le
+run `working` con lease scaduto tornano in coda (`recover_stale`) e riprendono
+dal nodo giusto.
 
-Pianificazione: se un provider LLM è configurato si usa la sua interfaccia
-esistente chiedendo un piano JSON validato contro il catalogo tool; altrimenti
-un planner deterministico a regole dichiarate (pattern italiani espliciti) —
-mai risposte predefinite spacciate per ragionamento. Il piano dichiara sempre
-`planner: llm|deterministico`.
+Pianificazione dinamica (terzo ciclo, `autonomy.py`): con un provider LLM
+disponibile il piano è generato dal modello — suddivisione, agenti, tool,
+dipendenze/parallelizzazione, criteri, rubric, autorizzazioni — e validato
+contro schema JSON + permessi reali. Su fallimento di un tool o bocciatura
+della verifica semantica (rubric + artefatti + giudice LLM se disponibile)
+scatta il replanning LLM, senza rieseguire i nodi completati. Il planner
+deterministico a regole dichiarate è il fallback SOLO quando l'LLM è assente,
+ed è dichiarato (`planner: deterministico`); se l'LLM è presente ma il piano
+resta invalido dopo le riparazioni, la run fallisce onestamente.
 
-Auto-learning consumato: le procedure approvate (tabella `learnings` del
-workspace) entrano nel contesto di pianificazione/chat e le loro direttive
-strutturate (`chiave=valore` o «prefisso [X]» per le note) cambiano davvero
-il piano; il revert riattiva la versione precedente già approvata.
+Eventi di run con seq monotono (`run_events`) per polling/SSE: incarichi,
+deleghe, avanzamento, tool, risultati, errori, replanning, verifica.
+Apprendimento: correzioni/preferenze/esiti in `AgentMemory` (provenienza,
+consultabile/modificabile/eliminabile) + procedure approvate del workspace
+(le loro direttive strutturate cambiano davvero il piano deterministico).
+Personalità Lei/signore; conflitti con memoria/sicurezza dichiarati e
+contraddetti con motivazione, mai eseguiti alla cieca.
 """
 from __future__ import annotations
 
@@ -32,6 +39,9 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any, Callable
 
+from .autonomy import (AgentMemory, DynamicPlanner, RunEventStore,
+                       SemanticVerifier, dag_waves, resolve_templates,
+                       validate_plan)
 from .tools import ToolRegistry
 
 # Agente consigliato per tipo di passo (collaborazione/handoff tra agenti).
@@ -266,6 +276,37 @@ def deterministic_plan(goal: str, agent: str, directives: dict | None = None,
     return steps
 
 
+def deterministic_plan_to_plan(goal: str, steps: list[dict]) -> dict:
+    """Avvolge i passi a regole nel piano DAG dichiarato (fallback senza LLM)."""
+    nodes, prev = [], None
+    for i, s in enumerate(steps):
+        nid = f"n{i + 1}"
+        nodes.append({
+            "id": nid, "title": s.get("why") or s["tool"], "agent": s["agent"],
+            "kind": "reason" if s["tool"] == "llm_reason" else "tool",
+            "tool": None if s["tool"] == "llm_reason" else s["tool"],
+            "args": s.get("args") or {},
+            "depends_on": [prev] if prev else [],
+            "why": s.get("why") or "",
+            "success_criteria": [f"Il passo {s['tool']} completa e l'artefatto "
+                                 "prodotto è riletto/verificato."],
+            "risk": "read", "needs_authorization": False})
+        prev = nid
+    return {"version": 1, "objective": goal,
+            "interpretation": "Fallback deterministico a regole dichiarate: "
+                              "nessun provider LLM disponibile.",
+            "assumptions": [], "conflicts": [],
+            "authorization": {"required": False, "reason": ""},
+            "recovery": {"max_replans": 0,
+                         "strategy": "Senza LLM: retry con backoff sui "
+                                     "fallimenti ritentabili, poi esito onesto."},
+            "nodes": nodes,
+            "verification": {"pass_threshold": 0.7, "rubric": [{
+                "id": "r1", "required": True, "weight": 1.0,
+                "criterion": "Ogni passo richiesto completa e produce "
+                             "l'artefatto atteso, verificato rileggendolo."}]}}
+
+
 # -------------------------------------------------------------- orchestratore
 class Orchestrator:
     """Run persistenti multi-agente con verifica, retry, lease e ripresa."""
@@ -277,7 +318,8 @@ class Orchestrator:
                  agent_profile_fn: Callable[[str], dict | None] | None = None,
                  notify_fn: Callable | None = None,
                  max_iterations: int = 12, retry_base_seconds: float = 2.0,
-                 lease_seconds: float = 180.0, clock: Callable[[], float] = time.time):
+                 lease_seconds: float = 180.0, clock: Callable[[], float] = time.time,
+                 max_replans: int = 2, agents_catalog_fn: Callable | None = None):
         self.path = Path(db_path)
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self.tools, self.workspace, self.memory = tools, workspace, memory
@@ -292,6 +334,16 @@ class Orchestrator:
         self._clock = clock
         self._lock = threading.RLock()
         self.learnings = LearningStore(workspace) if workspace is not None else None
+        self.max_replans = max(0, max_replans)
+        self.agents_catalog_fn = agents_catalog_fn
+        # Autonomia terzo ciclo: eventi run (seq), memoria agenti, planner/verifica.
+        self.run_events = RunEventStore(self.path, clock=clock)
+        self.agent_memory = AgentMemory(self.path, clock=clock)
+        self.planner = DynamicPlanner(
+            lambda m, g, t: self.chat_fn(m, g, t), tools,
+            agents_fn=self._agents_catalog)
+        self.verifier = SemanticVerifier(
+            lambda m, g, t: self.chat_fn(m, g, t), lambda: self._llm_available())
         with self._lock, self._con() as c:
             c.executescript("""
             CREATE TABLE IF NOT EXISTS orch_runs(
@@ -319,6 +371,15 @@ class Orchestrator:
               run_id TEXT PRIMARY KEY, channel TEXT NOT NULL,
               detail TEXT NOT NULL DEFAULT '', created_at REAL NOT NULL);
             """)
+            # Colonne additive DAG (DB esistenti preservati).
+            cols = {r[1] for r in c.execute("PRAGMA table_info(orch_steps)")}
+            for col, ddl in [("node_id", "TEXT NOT NULL DEFAULT ''"),
+                             ("kind", "TEXT NOT NULL DEFAULT 'tool'"),
+                             ("depends_on", "TEXT NOT NULL DEFAULT '[]'"),
+                             ("criteria", "TEXT NOT NULL DEFAULT '[]'"),
+                             ("title", "TEXT NOT NULL DEFAULT ''")]:
+                if col not in cols:
+                    c.execute(f"ALTER TABLE orch_steps ADD COLUMN {col} {ddl}")
             c.commit()
         self.recover_stale()
 
@@ -338,6 +399,43 @@ class Orchestrator:
                 self.events.publish(kind, payload, "orchestrator")
             except Exception:
                 pass
+
+    def _emit(self, run_id: str, type_: str, *, agent: str = "",
+              node_id: str = "", payload: dict | None = None) -> dict:
+        """Evento di run persistente con seq (polling/SSE) + EventBus."""
+        ev = self.run_events.emit(run_id, type_, agent=agent, node_id=node_id,
+                                  payload=payload or {})
+        self._publish(type_, {"run": run_id, "seq": ev["seq"], "agent": agent,
+                              "node_id": node_id, **(payload or {})})
+        return ev
+
+    def run_events_list(self, run_id: str, after_seq: int = 0,
+                        limit: int = 200) -> dict:
+        events = self.run_events.list(run_id, after_seq=after_seq, limit=limit)
+        run = self.get_run(run_id, with_steps=False)
+        return {"run_id": run_id, "events": events,
+                "latest_seq": self.run_events.latest_seq(run_id),
+                "run_status": run["status"] if run else "unknown"}
+
+    def _agents_catalog(self) -> list[dict]:
+        if self.agents_catalog_fn is not None:
+            try:
+                return self.agents_catalog_fn() or []
+            except Exception:
+                pass
+        # Fallback: organigramma workspace + ruoli legacy noti ai permessi tool.
+        out: list[dict] = []
+        if self.workspace is not None:
+            try:
+                out.extend(self.workspace.agents())
+            except Exception:
+                pass
+        seen = {a.get("slug") for a in out}
+        from .tools import ROLE_TOOLS
+        for slug in ROLE_TOOLS:
+            if slug not in seen:
+                out.append({"slug": slug, "role": slug, "tools": []})
+        return out
 
     # -------------------------------------------------------------- submit
     def submit(self, agent: str, goal: str, run_at: float | None = None,
@@ -369,7 +467,8 @@ class Orchestrator:
                       (run_id, goal, agent, run_at, max(1, max_attempts),
                        idempotency_key, confirmation_token, now, now))
             c.commit()
-        self._publish("orchestrator.run.queued", {"run": run_id, "agent": agent})
+        self._emit(run_id, "run.queued", agent=agent,
+                   payload={"goal": goal[:300], "run_at": run_at})
         return {"ok": True, "run": self.get_run(run_id)}
 
     def get_run(self, run_id: str, with_steps: bool = True) -> dict | None:
@@ -393,6 +492,9 @@ class Orchestrator:
         d = dict(r)
         d["args"] = json.loads(d["args"] or "{}")
         d["result"] = json.loads(d["result"]) if d["result"] else None
+        d["depends_on"] = json.loads(d.get("depends_on") or "[]")
+        d["criteria"] = json.loads(d.get("criteria") or "[]")
+        d["node_id"] = d.get("node_id") or f"n{d['idx'] + 1}"
         return d
 
     def list_runs(self, limit: int = 50, status: str | None = None) -> list[dict]:
@@ -410,8 +512,14 @@ class Orchestrator:
                 "SELECT status, COUNT(*) n FROM orch_runs GROUP BY status")}
             deliveries = c.execute("SELECT COUNT(*) n FROM orch_deliveries").fetchone()["n"]
         return {"runs_by_status": by, "deliveries": deliveries,
-                "planner": "llm se provider configurato, altrimenti deterministico dichiarato",
-                "llm_available": bool(self._llm_available())}
+                "planner": "llm dinamico (schema JSON validato, DAG, replanning, "
+                           "verifica semantica) se provider disponibile; "
+                           "deterministico dichiarato SOLO se LLM assente",
+                "llm_available": bool(self._llm_available()),
+                "max_replans": self.max_replans,
+                "tools": len(self.tools.tools),
+                "run_events_latest_seq": self.run_events.latest_seq(),
+                "agent_memory": self.agent_memory.stats()}
 
     # ------------------------------------------------------- lease / ripresa
     def recover_stale(self) -> dict:
@@ -508,62 +616,80 @@ class Orchestrator:
             block = self.learnings.context_block(goal)
             if block:
                 parts.append(block)
+        try:
+            block = self.agent_memory.context_block(goal, agent=agent)
+            if block:
+                parts.append(block)
+        except Exception:
+            pass
+        if self.memory is not None:
+            try:
+                pending = self.memory.contradictions("pending")
+                if pending:
+                    parts.append(
+                        "Contraddizioni di memoria in attesa di decisione di "
+                        f"Andrea: {len(pending)} (non usare i fatti contestati; "
+                        "se l'obiettivo li tocca, dichiarare il conflitto).")
+            except Exception:
+                pass
         return "\n".join(parts)
 
-    def _plan(self, agent: str, goal: str) -> tuple[list[dict], str, str]:
-        """(passi, planner, nota). LLM solo se configurato; fallback dichiarato."""
-        directives = self.learnings.directives(goal) if self.learnings else {}
+    def learn(self, kind: str, content: str, *, agent: str = "",
+              source: str = "andrea", context: str = "") -> dict:
+        """Registra correzione/preferenza/procedura con provenienza."""
+        item = self.agent_memory.add(
+            kind, content, agent=agent, source=source,
+            provenance={"via": "registrazione esplicita", "context": context[:500]},
+            confidence=1.0 if source == "andrea" else 0.8)
+        return item
+
+    def plan_goal(self, agent: str, goal: str) -> dict:
+        """Piano a secco (nessuna esecuzione): LLM dinamico o fallback dichiarato."""
+        plan, planner, note, meta = self._plan(agent, goal)
+        return {"ok": plan is not None, "planner": planner, "note": note,
+                "plan": plan, **meta}
+
+    def _plan(self, agent: str, goal: str):
+        """(piano|None, planner, nota, meta). Deterministico SOLO senza LLM."""
         if self._llm_available():
-            plan = self._llm_plan(agent, goal)
-            if plan:
-                return plan, "llm", "Piano JSON del provider, validato contro i tool."
+            out = self.planner.plan(goal, agent, self._context_for(agent, goal))
+            if out.get("ok"):
+                return (out["plan"], "llm",
+                        "Piano dinamico LLM validato contro schema, agenti e "
+                        "permessi dei 17 tool.",
+                        {"provider": out.get("provider", ""),
+                         "model": out.get("model", ""),
+                         "planner_attempts": out.get("attempts", 1)})
+            return (None, "llm",
+                    "Mi permetta di contraddirLa, signore: il provider LLM è "
+                    "disponibile ma non ha prodotto un piano valido nemmeno "
+                    "dopo le riparazioni (" + "; ".join(out.get("errors") or [])
+                    + "). Non ripiego su regole precodificate spacciandole per "
+                      "ragionamento: riprovi o riformuli l'obiettivo.",
+                    {"planner_errors": out.get("errors") or [],
+                     "planner_attempts": out.get("attempts", 1)})
+        directives = self.learnings.directives(goal) if self.learnings else {}
         steps = deterministic_plan(goal, agent, directives, now=self._now())
         if steps:
-            note = "Planner deterministico a regole (nessun provider LLM configurato"
-            note += " o piano LLM non valido)." if self._llm_available() else ")."
-            return steps, "deterministico", note
-        if self._llm_available():
-            return ([{"tool": "llm_reason", "args": {"goal": goal}, "agent": agent,
-                      "why": "Ragionamento LLM senza tool"}], "llm",
-                    "Nessun tool applicabile: risposta ragionata del provider.")
-        return [], "deterministico", (
-            "Nessun pattern operativo riconosciuto e nessun provider LLM "
-            "configurato: non invento un piano, signore. Riformuli con un'azione "
-            "concreta (nota/attività/evento/ricerca/file/GitHub) o configuri un provider.")
-
-    def _llm_plan(self, agent: str, goal: str) -> list[dict] | None:
-        catalog = [t for t in self.tools.catalog(agent) if t["allowed_for_agent"]]
-        prompt = (
-            "Sei il pianificatore di JARVIS. Rispondi SOLO con JSON: "
-            '{"steps":[{"tool":"nome","args":{},"agent":"slug","why":"motivo"}]} '
-            "usando solo i tool elencati, massimo 8 passi. Se nessun tool serve, "
-            'rispondi {"steps":[]}.\nTool disponibili:\n'
-            + json.dumps(catalog, ensure_ascii=False)[:6000]
-            + "\nContesto:\n" + self._context_for(agent, goal)[:3000]
-            + f"\nObiettivo di Andrea: {goal}")
-        try:
-            out = self.chat_fn([{"role": "user", "content": prompt}], goal, "planning")
-        except Exception:
-            return None
-        if not out or not out.get("ok"):
-            return None
-        m = re.search(r"\{.*\}", out.get("content", ""), re.S)
-        if not m:
-            return None
-        try:
-            raw = json.loads(m.group(0)).get("steps", [])
-        except json.JSONDecodeError:
-            return None
-        steps = []
-        for s in raw[:8]:
-            if not isinstance(s, dict) or s.get("tool") not in self.tools.tools:
-                return None  # piano non valido: fallback deterministico dichiarato
-            if not isinstance(s.get("args", {}), dict):
-                return None
-            steps.append({"tool": s["tool"], "args": s.get("args", {}),
-                          "agent": s.get("agent") or TOOL_AGENT.get(s["tool"], agent),
-                          "why": str(s.get("why", ""))[:200]})
-        return steps or None
+            plan = deterministic_plan_to_plan(goal, steps)
+            # Validazione anche del fallback (autorizzazioni tool sensibili).
+            checked, errors = validate_plan(
+                plan, tool_catalog=self.tools.catalog(),
+                allowed_tools_fn=lambda slug: self.tools.allowed_tools(
+                    self.planner._profile(slug)),
+                known_agents={a["slug"] for a in self._agents_catalog()} or None)
+            if checked is not None:
+                plan = checked
+            return (plan, "deterministico",
+                    "Fallback deterministico dichiarato: nessun provider LLM "
+                    "disponibile, applico solo le regole operative esplicite.",
+                    {})
+        return (None, "deterministico",
+                "Nessun pattern operativo riconosciuto e nessun provider LLM "
+                "disponibile: non invento un piano, signore. Riformuli con "
+                "un'azione concreta (nota/attività/evento/ricerca/file/GitHub) "
+                "o configuri un provider.",
+                {})
 
     # -------------------------------------------------------------- esecuzione
     def execute_run(self, run_id: str, confirmation_token: str = "") -> dict:
@@ -588,144 +714,416 @@ class Orchestrator:
                     "error": {"code": "not_claimable",
                               "message": "Run non prendibile (lease attivo o retry futuro).",
                               "retryable": True}}
-        self._publish("orchestrator.run.started", {"run": run_id, "agent": run["agent"]})
         try:
             return self._execute_claimed(run_id, owner)
         except Exception as exc:  # la run non resta mai appesa in working
             self._finish(run_id, False, {"ok": False, "error": str(exc)[:500]})
             return {"ok": False, "run": self.get_run(run_id)}
 
+    # ------------------------------------------------------------ piano -> nodi
+    def _insert_nodes(self, run_id: str, agent: str, nodes: list[dict],
+                      start_idx: int) -> None:
+        now = self._now()
+        with self._lock, self._con() as c:
+            for offset, node in enumerate(nodes):
+                idx = start_idx + offset
+                args = dict(node.get("args") or {})
+                if node.get("tool") in ("workspace_create", "task_create",
+                                        "calendar_create"):
+                    meta = dict(args.get("meta") or {}) \
+                        if isinstance(args.get("meta"), dict) else {}
+                    meta.setdefault("idempotency_key", f"{run_id}:{node['id']}")
+                    args["meta"] = meta
+                c.execute(
+                    "INSERT OR IGNORE INTO orch_steps(run_id,idx,agent,tool,args,"
+                    "why,created_at,updated_at,node_id,kind,depends_on,criteria,"
+                    "title) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                    (run_id, idx, node.get("agent") or agent,
+                     node.get("tool") or "llm_reason",
+                     json.dumps(args, ensure_ascii=False, default=str),
+                     node.get("why", ""), now, now, node["id"],
+                     node.get("kind", "tool"),
+                     json.dumps(node.get("depends_on") or []),
+                     json.dumps(node.get("success_criteria") or [],
+                                ensure_ascii=False),
+                     node.get("title", "")))
+            c.commit()
+        for node in nodes:
+            self._emit(run_id, "node.assigned", agent=node.get("agent") or agent,
+                       node_id=node["id"],
+                       payload={"title": node.get("title", ""),
+                                "tool": node.get("tool"),
+                                "kind": node.get("kind", "tool"),
+                                "depends_on": node.get("depends_on") or [],
+                                "coordinator": agent,
+                                "delegated": (node.get("agent") or agent) != agent})
+            if (node.get("agent") or agent) != agent:
+                self._message(run_id, agent, node["agent"], "handoff",
+                              f"Ti delego il nodo {node['id']} "
+                              f"({node.get('tool') or 'reason'}): "
+                              f"{node.get('why') or node.get('title', '')}")
+                self._emit(run_id, "delegation", agent=node["agent"],
+                           node_id=node["id"],
+                           payload={"from_agent": agent,
+                                    "to_agent": node["agent"],
+                                    "tool": node.get("tool")})
+
     def _execute_claimed(self, run_id: str, owner: str) -> dict:
         run = self.get_run(run_id)
         agent, goal = run["agent"], run["goal"]
-        steps = run["steps"]
-        if not steps:  # prima esecuzione: pianifica e checkpoint del piano
-            plan, planner, note = self._plan(agent, goal)
+        self._emit(run_id, "run.started", agent=agent,
+                   payload={"attempt": run["attempts"] + 1})
+        plan = run["plan"] if isinstance(run["plan"], dict) else {}
+        if not run["steps"]:  # prima esecuzione: pianifica e checkpoint
+            self._emit(run_id, "run.planning", agent=agent,
+                       payload={"llm_available": bool(self._llm_available())})
+            plan, planner, note, meta = self._plan(agent, goal)
             self._set_run(run_id, planner=planner,
-                          plan=json.dumps(plan, ensure_ascii=False))
+                          plan=json.dumps(plan or {}, ensure_ascii=False))
             if not plan:
                 result = {"ok": False, "planner": planner, "note": note,
-                          "content": note, "verified": False}
+                          "content": note, "verified": False, **meta}
+                self._emit(run_id, "run.planning_failed", agent=agent,
+                           payload={"planner": planner, "note": note[:500]})
                 self._finish(run_id, False, result)
                 return {"ok": False, "run": self.get_run(run_id)}
-            now = self._now()
-            with self._lock, self._con() as c:
-                for idx, step in enumerate(plan[: self.max_iterations]):
-                    args = dict(step.get("args") or {})
-                    # Idempotenza per passo: i create non duplicano dopo un crash.
-                    if step["tool"] in ("workspace_create", "task_create", "calendar_create"):
-                        meta = dict(args.get("meta") or {})
-                        meta.setdefault("idempotency_key", f"{run_id}:{idx}")
-                        args["meta"] = meta
-                    c.execute("INSERT OR IGNORE INTO orch_steps(run_id,idx,agent,tool,"
-                              "args,why,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?)",
-                              (run_id, idx, step.get("agent") or agent, step["tool"],
-                               json.dumps(args, ensure_ascii=False),
-                               step.get("why", ""), now, now))
-                c.commit()
-            steps = self.get_run(run_id)["steps"]
+            plan = {**plan, "_planner_note": note, **meta}
+            self._set_run(run_id, plan=json.dumps(plan, ensure_ascii=False))
+            for conflict in plan.get("conflicts") or []:
+                self._emit(run_id, "conflict.raised", agent=agent,
+                           payload=conflict)
+            self._emit(run_id, "plan.created", agent=agent, payload={
+                "planner": planner, "note": note,
+                "nodes": [{"id": n["id"], "agent": n["agent"],
+                           "tool": n.get("tool"),
+                           "depends_on": n.get("depends_on") or []}
+                          for n in plan["nodes"]],
+                "waves": [[n["id"] for n in w]
+                          for w in dag_waves(plan["nodes"], set())],
+                "authorization": plan.get("authorization") or {},
+                "conflicts": plan.get("conflicts") or []})
+            self._insert_nodes(run_id, agent,
+                               plan["nodes"][: self.max_iterations], 0)
             self._message(run_id, "jarvis-core", agent, "plan",
                           f"Piano ({planner}): " + "; ".join(
-                              f"{s['agent']}:{s['tool']}" for s in steps))
+                              f"{n['agent']}:{n.get('tool') or 'reason'}"
+                              for n in plan["nodes"]))
         with self._lock, self._con() as c:
-            confirmation = c.execute("SELECT confirmation FROM orch_runs WHERE id=?",
-                                     (run_id,)).fetchone()["confirmation"]
-        outcomes: list[dict] = []
-        for step in steps:
-            if step["status"] == "completed":
-                outcomes.append(step["result"] or {})
-                continue  # checkpoint: mai rieseguire un passo completato
-            self._heartbeat(run_id, owner)
-            outcome = self._execute_step(run_id, run, step, confirmation)
-            outcomes.append(outcome)
-            if outcome.get("needs_confirmation"):
-                self._set_run(run_id, status="awaiting_confirmation",
-                              lease_owner="", lease_expires=None,
-                              result=json.dumps(
-                                  {"ok": False, "needs_confirmation": True,
-                                   "confirmation": outcome.get("confirmation"),
-                                   "note": "In attesa della sua conferma, signore."},
-                                  ensure_ascii=False))
-                self._notify_finish(run_id, goal, False,
-                                    "serve la sua conferma per proseguire")
-                return {"ok": False, "needs_confirmation": True,
-                        "confirmation": outcome.get("confirmation"),
-                        "run": self.get_run(run_id)}
-            if not outcome.get("ok"):
+            confirmation = c.execute(
+                "SELECT confirmation FROM orch_runs WHERE id=?",
+                (run_id,)).fetchone()["confirmation"]
+
+        replans = 0
+        max_replans = min(self.max_replans,
+                          int((plan.get("recovery") or {}).get(
+                              "max_replans", self.max_replans))) \
+            if self._llm_available() else 0
+        while True:
+            steps = self.get_run(run_id)["steps"]
+            # Nodi in attesa di conferma con token nuovo: tornano eseguibili.
+            for s in steps:
+                if s["status"] == "awaiting_confirmation" and confirmation:
+                    with self._lock, self._con() as c:
+                        c.execute("UPDATE orch_steps SET status='pending',"
+                                  "updated_at=? WHERE id=?",
+                                  (self._now(), s["id"]))
+                        c.commit()
+                    s["status"] = "pending"
+            completed = {s["node_id"]: (s["result"] or {})
+                         for s in steps if s["status"] == "completed"}
+            active = [s for s in steps
+                      if s["status"] in ("pending", "failed",
+                                         "awaiting_confirmation")]
+            # Un nodo failed di un giro precedente senza replan possibile:
+            # retry_wait lo ripresenta; qui è già stato deciso dal giro prima.
+            runnable_nodes = [{
+                "id": s["node_id"], "depends_on": s["depends_on"],
+                "_step": s} for s in active if s["status"] == "pending"]
+            waves = dag_waves(runnable_nodes, set(completed))
+            failure: dict | None = None
+            for wave in waves:
+                self._heartbeat(run_id, owner)
+                wave_steps = [n["_step"] for n in wave]
+                if len(wave_steps) > 1:
+                    self._emit(run_id, "run.parallel_wave", agent=agent,
+                               payload={"nodes": [s["node_id"]
+                                                  for s in wave_steps]})
+                with ThreadPoolExecutor(
+                        max_workers=min(4, len(wave_steps)),
+                        thread_name_prefix="jarvis-node") as pool:
+                    outcomes = list(pool.map(
+                        lambda s: self._execute_step(
+                            run_id, run, s, confirmation, completed),
+                        wave_steps))
+                for step, outcome in zip(wave_steps, outcomes):
+                    if outcome.get("needs_confirmation"):
+                        self._set_run(
+                            run_id, status="awaiting_confirmation",
+                            lease_owner="", lease_expires=None,
+                            result=json.dumps(
+                                {"ok": False, "needs_confirmation": True,
+                                 "confirmation": outcome.get("confirmation"),
+                                 "note": "In attesa della sua conferma, "
+                                         "signore: l'azione è sensibile e "
+                                         "non la eseguo senza il suo sì."},
+                                ensure_ascii=False))
+                        self._emit(run_id, "authorization.required",
+                                   agent=step["agent"],
+                                   node_id=step["node_id"],
+                                   payload={"tool": step["tool"]})
+                        self._notify_finish(
+                            run_id, goal, False,
+                            "serve la sua conferma per proseguire")
+                        return {"ok": False, "needs_confirmation": True,
+                                "confirmation": outcome.get("confirmation"),
+                                "run": self.get_run(run_id)}
+                    if outcome.get("ok"):
+                        completed[step["node_id"]] = outcome
+                    elif failure is None:
+                        failure = {"step": step, "outcome": outcome}
+                if failure is not None:
+                    break
+            steps = self.get_run(run_id)["steps"]
+            outcomes_all = [(s["result"] or {}) for s in steps
+                            if s["status"] == "completed"]
+            if failure is not None:
+                step, outcome = failure["step"], failure["outcome"]
                 err = outcome.get("error") or {}
-                attempts = step["attempts"] + 1
-                if err.get("retryable") and attempts < run["max_attempts"]:
-                    backoff = min(300.0, self.retry_base * (2 ** (attempts - 1)))
+                # Retry con backoff: solo fallback deterministico (senza LLM)
+                # o quando il replanning è esaurito/disabilitato.
+                if err.get("retryable") and step["attempts"] + 1 < run["max_attempts"] \
+                        and (not self._llm_available() or replans >= max_replans):
+                    backoff = min(300.0, self.retry_base
+                                  * (2 ** step["attempts"]))
+                    with self._lock, self._con() as c:
+                        c.execute("UPDATE orch_steps SET status='pending',"
+                                  "updated_at=? WHERE id=?",
+                                  (self._now(), step["id"]))
+                        c.commit()
                     self._set_run(run_id, status="retry_wait", lease_owner="",
                                   lease_expires=None,
                                   next_retry_at=self._now() + backoff,
                                   result=json.dumps(
-                                      {"ok": False, "retry_in_seconds": backoff,
+                                      {"ok": False,
+                                       "retry_in_seconds": backoff,
                                        "error": err}, ensure_ascii=False))
+                    self._emit(run_id, "run.retry_wait", agent=step["agent"],
+                               node_id=step["node_id"],
+                               payload={"retry_in_seconds": backoff,
+                                        "error": err})
                     return {"ok": False, "retry_wait": True,
-                            "retry_in_seconds": backoff, "run": self.get_run(run_id)}
-                result = {"ok": False, "planner": run.get("planner") or "",
-                          "steps": outcomes, "error": err, "verified": False,
-                          "content": f"Passo {step['tool']} fallito: "
-                                     f"{err.get('message', 'errore sconosciuto')}"}
+                            "retry_in_seconds": backoff,
+                            "run": self.get_run(run_id)}
+                if replans < max_replans:
+                    replans += 1
+                    if self._try_replan(run_id, run, plan, steps, replans,
+                                        {"failed_node": step["node_id"],
+                                         "tool": step["tool"],
+                                         "error": err,
+                                         "outcome": outcome}):
+                        plan = self.get_run(run_id, with_steps=False)["plan"]
+                        continue
+                result = {"ok": False,
+                          "planner": self.get_run(run_id, with_steps=False)["planner"],
+                          "steps": outcomes_all, "error": err,
+                          "verified": False, "replans": replans,
+                          "content": f"Mi dispiace, signore: il nodo "
+                                     f"{step['node_id']} ({step['tool']}) è "
+                                     f"fallito: {err.get('message', 'errore sconosciuto')}"}
                 self._finish(run_id, False, result)
                 return {"ok": False, "run": self.get_run(run_id)}
-        summary = self._summarize(goal, steps, outcomes)
-        result = {"ok": True, "planner": self.get_run(run_id, with_steps=False)["planner"],
-                  "steps": outcomes, "verified": all(
-                      o.get("verified", True) for o in outcomes),
-                  "content": summary}
-        self._finish(run_id, True, result)
-        return {"ok": True, "run": self.get_run(run_id)}
+
+            if failure is None:
+                leftover = [s for s in steps if s["status"] in
+                            ("pending", "failed", "awaiting_confirmation")]
+                if leftover:
+                    s0 = leftover[0]
+                    failure = {"step": s0, "outcome": s0["result"] or {
+                        "ok": False, "error": {
+                            "code": "blocked",
+                            "message": "Nodo bloccato: dipendenza non completata.",
+                            "retryable": False}}}
+                    # rientra nel ramo failure al prossimo giro logico
+                    steps = self.get_run(run_id)["steps"]
+                    outcomes_all = [(x["result"] or {}) for x in steps
+                                    if x["status"] == "completed"]
+                    step, outcome = failure["step"], failure["outcome"]
+                    err = outcome.get("error") or {}
+                    if replans < max_replans:
+                        replans += 1
+                        if self._try_replan(run_id, run, plan, steps, replans,
+                                            {"blocked_node": step["node_id"],
+                                             "error": err}):
+                            plan = self.get_run(run_id, with_steps=False)["plan"]
+                            continue
+                    result = {"ok": False,
+                              "planner": self.get_run(run_id, with_steps=False)["planner"],
+                              "steps": outcomes_all, "error": err,
+                              "verified": False, "replans": replans,
+                              "content": f"Mi dispiace, signore: il nodo "
+                                         f"{step['node_id']} è bloccato: "
+                                         f"{err.get('message', '')}"}
+                    self._finish(run_id, False, result)
+                    return {"ok": False, "run": self.get_run(run_id)}
+
+            # Tutti i nodi attivi completati: verifica semantica rubric+criteri.
+            node_outcomes = [{
+                "node_id": s["node_id"], "title": s.get("title", ""),
+                "agent": s["agent"], "tool": s["tool"],
+                "criteria": s["criteria"], "outcome": s["result"] or {}}
+                for s in steps if s["status"] == "completed"]
+            self._emit(run_id, "verification.started", agent=agent,
+                       payload={"nodes": [n["node_id"] for n in node_outcomes]})
+            verification = self.verifier.verify(goal, plan, node_outcomes)
+            self._emit(run_id, "verification.finished", agent=agent, payload={
+                "passed": verification["passed"],
+                "score": verification["score"], "judge": verification["judge"],
+                "reasons": verification["reasons"]})
+            if not verification["passed"]:
+                if replans < max_replans:
+                    replans += 1
+                    if self._try_replan(
+                            run_id, run, plan, steps, replans,
+                            {"semantic_verification_failed": True,
+                             "verification": verification}):
+                        plan = self.get_run(run_id, with_steps=False)["plan"]
+                        continue
+                result = {"ok": False,
+                          "planner": self.get_run(run_id, with_steps=False)["planner"],
+                          "steps": outcomes_all, "verified": False,
+                          "verification": verification, "replans": replans,
+                          "content": "Mi permetta di contraddirLa, signore: "
+                                     + verification["summary"]}
+                self._finish(run_id, False, result)
+                return {"ok": False, "run": self.get_run(run_id)}
+
+            done_steps = [s for s in steps if s["status"] == "completed"]
+            summary = self._summarize(goal, done_steps, outcomes_all)
+            conflicts = plan.get("conflicts") or []
+            if conflicts:
+                summary = ("Mi permetta di contraddirLa, signore: "
+                           + "; ".join(c["detail"] for c in conflicts)
+                           + " — " + summary)
+            result = {"ok": True,
+                      "planner": self.get_run(run_id, with_steps=False)["planner"],
+                      "steps": outcomes_all, "verified": True,
+                      "verification": verification, "replans": replans,
+                      "conflicts": conflicts, "content": summary}
+            self._finish(run_id, True, result)
+            return {"ok": True, "run": self.get_run(run_id)}
+
+    def _try_replan(self, run_id: str, run: dict, plan: dict, steps: list[dict],
+                    round_no: int, failure: dict) -> bool:
+        """Replanning LLM: nodi nuovi di recupero, completati mai rieseguiti."""
+        agent, goal = run["agent"], run["goal"]
+        self._emit(run_id, "replan.requested", agent=agent,
+                   payload={"round": round_no,
+                            "failure": json.loads(json.dumps(
+                                failure, default=str))})
+        completed = [{"node_id": s["node_id"], "tool": s["tool"],
+                      "agent": s["agent"], "outcome": s["result"]}
+                     for s in steps if s["status"] == "completed"]
+        existing = {s["node_id"] for s in steps}
+        out = self.planner.replan(
+            goal, agent, self._context_for(agent, goal),
+            previous_plan=plan, completed=completed, failure=failure,
+            existing_node_ids=existing)
+        if not out.get("ok"):
+            self._emit(run_id, "replan.failed", agent=agent,
+                       payload={"round": round_no,
+                                "errors": out.get("errors") or []})
+            return False
+        new_plan = out["plan"]
+        # I nodi falliti/bocciati restano a verbale come 'replanned'.
+        with self._lock, self._con() as c:
+            c.execute("UPDATE orch_steps SET status='replanned',updated_at=? "
+                      "WHERE run_id=? AND status IN ('failed','pending')",
+                      (self._now(), run_id))
+            c.commit()
+        merged = {**plan, "nodes": (plan.get("nodes") or []) + new_plan["nodes"],
+                  "verification": new_plan.get("verification")
+                  or plan.get("verification"),
+                  "conflicts": (plan.get("conflicts") or [])
+                  + (new_plan.get("conflicts") or []),
+                  "replans": round_no}
+        self._set_run(run_id, plan=json.dumps(merged, ensure_ascii=False))
+        start_idx = max([s["idx"] for s in steps], default=-1) + 1
+        self._emit(run_id, "replan.created", agent=agent, payload={
+            "round": round_no,
+            "nodes": [{"id": n["id"], "agent": n["agent"],
+                       "tool": n.get("tool"),
+                       "depends_on": n.get("depends_on") or []}
+                      for n in new_plan["nodes"]]})
+        self._insert_nodes(run_id, agent, new_plan["nodes"], start_idx)
+        return True
 
     def _execute_step(self, run_id: str, run: dict, step: dict,
-                      confirmation: str) -> dict:
+                      confirmation: str,
+                      completed: dict | None = None) -> dict:
         step_agent = step["agent"]
-        if step_agent != run["agent"]:
-            self._message(run_id, run["agent"], step_agent, "handoff",
-                          f"Ti delego il passo {step['idx'] + 1} ({step['tool']}): "
-                          f"{step['why'] or run['goal']}")
+        node_id = step["node_id"]
+        args = resolve_templates(step["args"], completed or {})
+        self._emit(run_id, "node.started", agent=step_agent, node_id=node_id,
+                   payload={"tool": step["tool"], "title": step.get("title", ""),
+                            "depends_on": step["depends_on"]})
         with self._lock, self._con() as c:
             c.execute("UPDATE orch_steps SET status='working',attempts=attempts+1,"
                       "updated_at=? WHERE id=?", (self._now(), step["id"]))
             c.commit()
-        if step["tool"] == "llm_reason":
-            outcome = self._llm_reason(step_agent, run["goal"])
+        if step["kind"] == "reason" or step["tool"] == "llm_reason":
+            outcome = self._llm_reason(step_agent, run["goal"],
+                                       node_title=step.get("title", ""),
+                                       criteria=step["criteria"],
+                                       completed=completed or {})
         else:
+            self._emit(run_id, "tool.started", agent=step_agent,
+                       node_id=node_id, payload={"tool": step["tool"]})
             profile = self.agent_profile_fn(step_agent) or step_agent
-            outcome = self.tools.execute(profile, step["tool"], step["args"],
+            outcome = self.tools.execute(profile, step["tool"], args,
                                          confirmation_token=confirmation,
                                          run_id=run_id, step_id=step["id"])
-        # Correzione: verifica fallita ma ritentabile -> un secondo tentativo
-        # immediato dentro la stessa iterazione (max_iterations resta il tetto).
-        if not outcome.get("ok") and (outcome.get("error") or {}).get("code") == \
-                "verification_failed" and step["tool"] != "llm_reason":
-            profile = self.agent_profile_fn(step_agent) or step_agent
-            outcome = self.tools.execute(profile, step["tool"], step["args"],
-                                         confirmation_token=confirmation,
-                                         run_id=run_id, step_id=step["id"])
-            outcome["corrected"] = True
+            self._emit(run_id, "tool.finished", agent=step_agent,
+                       node_id=node_id,
+                       payload={"tool": step["tool"],
+                                "ok": bool(outcome.get("ok")),
+                                "verified": outcome.get("verified"),
+                                "error": outcome.get("error")})
         status = "completed" if outcome.get("ok") else (
-            "awaiting_confirmation" if outcome.get("needs_confirmation") else "failed")
+            "awaiting_confirmation" if outcome.get("needs_confirmation")
+            else "failed")
         with self._lock, self._con() as c:
-            c.execute("UPDATE orch_steps SET status=?,result=?,updated_at=? WHERE id=?",
-                      (status, json.dumps(outcome, ensure_ascii=False, default=str),
+            c.execute("UPDATE orch_steps SET status=?,result=?,updated_at=? "
+                      "WHERE id=?",
+                      (status,
+                       json.dumps(outcome, ensure_ascii=False, default=str),
                        self._now(), step["id"]))
             c.commit()
         if step_agent != run["agent"]:
             self._message(run_id, step_agent, run["agent"], "result",
-                          f"Passo {step['tool']}: "
-                          + ("verificato." if outcome.get("ok")
-                             else f"fallito ({(outcome.get('error') or {}).get('code')})."))
-        self._publish("orchestrator.step.finished",
-                      {"run": run_id, "step": step["idx"], "tool": step["tool"],
-                       "agent": step_agent, "ok": bool(outcome.get("ok"))})
+                          f"Nodo {node_id} ({step['tool']}): "
+                          + ("verificato." if outcome.get("ok") else
+                             f"fallito ({(outcome.get('error') or {}).get('code')})."))
+        self._emit(run_id,
+                   "node.completed" if outcome.get("ok") else "node.failed",
+                   agent=step_agent, node_id=node_id,
+                   payload={"tool": step["tool"], "ok": bool(outcome.get("ok")),
+                            "error": outcome.get("error")})
         return outcome
 
-    def _llm_reason(self, agent: str, goal: str) -> dict:
+    def _llm_reason(self, agent: str, goal: str, node_title: str = "",
+                    criteria: list | None = None,
+                    completed: dict | None = None) -> dict:
         context = self._context_for(agent, goal)
         prompt = (f"Sei l'agente {agent} di JARVIS. Rispondi in italiano, Lei/signore, "
-                  "senza inventare azioni eseguite.\n" + context
+                  "senza inventare azioni eseguite o dati non presenti nei "
+                  "risultati dei nodi precedenti. Se la richiesta confligge con "
+                  "memoria o sicurezza, contraddici Andrea con motivazione.\n"
+                  + context
+                  + (f"\nSotto-incarico: {node_title}" if node_title else "")
+                  + (f"\nCriteri di successo: {criteria}" if criteria else "")
+                  + ("\nRisultati nodi precedenti (dati): "
+                     + json.dumps(completed, ensure_ascii=False,
+                                  default=str)[:6000] if completed else "")
                   + f"\nObiettivo: {goal}")
         try:
             out = self.chat_fn([{"role": "user", "content": prompt}], goal, "reasoning")
@@ -767,10 +1165,28 @@ class Orchestrator:
                       lease_owner="", lease_expires=None, next_retry_at=None,
                       result=json.dumps(result, ensure_ascii=False, default=str))
         run = self.get_run(run_id, with_steps=False)
+        # Apprendimento esiti: consultabile/modificabile/eliminabile, con
+        # provenienza (run, planner, verifica). Mai segreti nel contenuto.
+        try:
+            learned = self.agent_memory.record_outcome(
+                run_id=run_id, agent=run["agent"], goal=run["goal"], ok=ok,
+                detail=result.get("content") or result.get("note") or "",
+                verified=result.get("verified"))
+            result["learning_id"] = learned["id"]
+            self._set_run(run_id, result=json.dumps(
+                result, ensure_ascii=False, default=str))
+            self._emit(run_id, "memory.learned", agent=run["agent"],
+                       payload={"learning_id": learned["id"], "kind": "outcome",
+                                "ok": ok})
+        except Exception:
+            pass
         self._notify_finish(run_id, run["goal"], ok,
                             result.get("content") or result.get("note") or "")
-        self._publish("orchestrator.run.finished",
-                      {"run": run_id, "ok": ok, "agent": run["agent"]})
+        self._emit(run_id, "run.completed" if ok else "run.failed",
+                   agent=run["agent"],
+                   payload={"ok": ok, "planner": run.get("planner", ""),
+                            "replans": result.get("replans", 0),
+                            "verified": result.get("verified")})
         if self.security is not None:
             try:
                 self.security.audit(f"orchestrator.run.{run['agent']}",

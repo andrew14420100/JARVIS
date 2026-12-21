@@ -50,3 +50,8 @@ curl -fsSL https://raw.githubusercontent.com/andrew14420100/JARVIS/jarvis-founda
 - IMPLEMENTATA MA DA COLLAUDARE: UI premium chat parallele/⌘K/nucleo 3D 6.500 particelle/7 stati (anteprima screenshot desktop+mobile), voce browser wake word/VAD/barge-in/latenza (microfono Andrea), telefonia AudioSocket caller/allowlist/PIN/VAD/persistenza (Ehiweb credenziali, faster-whisper/Piper da installare sul server).
 - Collaudo demo reale: repo GitHub analizzato via API, multi-agente parallelo, modifica sandbox verificata da test, memoria dopo riavvio, learning cambia decisione, checkpoint domani, delega complessa inizio-fine: scripts/demo_operativa.py.
 - NON IMPLEMENTATA: wake word cloud sempre attiva fuori browser, analisi visiva allegati, parità commerciale MARK (fatturazione SDI ecc. fuori scope personale).
+
+## Terzo ciclo (intelligenza/autonomia/qualità) — stati onesti
+- VERIFICATA: planner LLM dinamico schema validato, DAG parallelo, replanning, verifica semantica boccia sbagliato non vuoto, memoria agenti provenienza/CRUD, eventi run SSE/polling, UI dorata area dedicata senza sovrapposizioni, organigramma SVG live, pannello incarichi realtime, voce streaming con misure TTS/STT reali locali. Suite 247 passed, 3 skipped.
+- IMPLEMENTATA MA DA COLLAUDARE: collaudo definitivo obiettivo libero (scripts/collaudo_definitivo.py): piano dinamico reale generato e replanning tentato, run fallita per quota provider gratuito di prova esaurita — completamento dipende da provider con quota (Groq sul server Andrea). Anteprima interattiva isolata un comando, AWS intatto.
+- BLOCCATA DA CREDENZIALI: Ehiweb/integrazioni Andrea, voce microfono Sound Blaster sul suo PC.

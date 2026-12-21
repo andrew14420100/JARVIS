@@ -308,7 +308,11 @@ def test_llm_planner_validated_and_fallback(tmp_path):
     env2 = make(tmp_path / "b", chat_fn=bad_chat, llm=True)
     out = env2["agents"].submit(
         "executive-manager", "Crea una nota «Fallback» con contenuto: x", wait=True)
-    assert out["ok"] and out["task"]["planner"] == "deterministico"
+    # Terzo ciclo: fallback deterministico SOLO se LLM assente. Con LLM
+    # presente e piano invalido dopo le riparazioni: fallimento onesto,
+    # nessuna nota creata da regole spacciate per ragionamento.
+    assert not out["ok"] and out["task"]["planner"] == "llm"
+    assert env2["workspace"].list_items("note") == []
 
 
 def test_no_llm_no_pattern_honest_failure(tmp_path):

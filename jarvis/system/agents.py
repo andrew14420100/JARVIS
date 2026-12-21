@@ -66,6 +66,9 @@ class AgentSystem:
             llm_available_fn=llm_available_fn,
             agent_profile_fn=self.profile, notify_fn=notify_fn)
         self.learnings = LearningStore(workspace) if workspace is not None else None
+        # Planner dinamico: catalogo agenti reale (legacy + organigramma).
+        self.orchestrator.agents_catalog_fn = self.catalog
+        self.agent_memory = self.orchestrator.agent_memory
 
     # ------------------------------------------------------------- profili
     def profile(self, slug: str) -> dict | None:
