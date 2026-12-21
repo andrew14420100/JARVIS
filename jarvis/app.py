@@ -81,6 +81,8 @@ LEGACY_WEB_DIR = Path(__file__).parent / "web"
 FRONTEND_BUILD_DIR = REPO_ROOT / "frontend" / "build"
 FRONTEND_STATIC_DIR = FRONTEND_BUILD_DIR / "static"
 
+from jarvis.system.api import router as system_router
+
 app = FastAPI(title="JARVIS", version="0.10.0")
 app.add_middleware(
     CORSMiddleware,
@@ -152,6 +154,8 @@ def _voice_status() -> dict[str, object]:
     fallback = edge_tts_fallback.status() if edge_tts_fallback is not None else None
     return {**primary, "fallback": fallback}
 
+
+app.include_router(system_router)
 
 @app.get("/")
 def home() -> FileResponse:

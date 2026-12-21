@@ -1,0 +1,286 @@
+"""API FastAPI del sistema JARVIS: ogni endpoint chiama codice reale."""
+from __future__ import annotations
+import json
+from pathlib import Path
+from typing import Any
+from fastapi import APIRouter, HTTPException
+from fastapi.responses import FileResponse, StreamingResponse
+from pydantic import BaseModel
+from .core import JarvisCore
+from .monitor import system_snapshot
+from .security import Permission
+from . import windows as win
+
+core = JarvisCore()
+router = APIRouter(prefix="/api/system", tags=["jarvis-system"])
+
+class ChatIn(BaseModel):
+    text: str; history: list[dict] = []
+    thread_id: str | None = None; project: str | None = None
+class ThreadIn(BaseModel): title: str = ""; project: str | None = None
+class ActivityIn(BaseModel):
+    title: str; status: str = "aperta"; project: str | None = None
+    thread_id: str | None = None; scadenza: float | str | None = None
+class MemoryIn(BaseModel): content: str; category: str = "long_term"; title: str = ""; tags: list[str] = []
+class MemoryPatch(BaseModel): content: str | None = None; title: str | None = None; category: str | None = None
+class AgentIn(BaseModel): agent: str; goal: str; wait: bool = True
+class ParallelIn(BaseModel): jobs: list[dict]
+class ActionIn(BaseModel): action: str; params: dict[str, Any] = {}; confirmation_token: str = ""
+class ConfirmIn(BaseModel): action: str; detail: str = ""
+class SettingIn(BaseModel): key: str; value: Any
+class RoutineIn(BaseModel): name: str; schedule: str; action: str
+class NodeIn(BaseModel): id: str; label: str; kind: str; data: dict = {}
+class EdgeIn(BaseModel): src: str; dst: str; relation: str; weight: float = 1.0
+
+@router.get("/status")
+def status(): return core.status()
+@router.get("/monitor")
+def monitor(): return system_snapshot()
+@router.get("/discovery")
+def discovery():
+    from .inference import hardware
+    return {"hardware": hardware(), "binary": core.inference.binary_status(),
+            "models_installed": core.router.available_models(), "disk": core.models.disk(),
+            "first_run_guide": [] if core.router.available_models() else
+              ["Benvenuto, signore. JARVIS è autonomo: scarico io runtime e modello.",
+               "Consigliato per iniziare: Qwen3 8B (conversazione) oppure Ministral 8B.",
+               "Il download è verificato con SHA-256 e riprende se interrotto."]}
+@router.get("/models")
+def models():
+    return {"catalog": core.models.catalog(), "installed": core.router.available_models(),
+            "inference": core.inference.status(), "disk": core.models.disk(),
+            "manual_model": core.router.manual_model}
+class ModelConfigIn(BaseModel):
+    ctx: int | None = None; gpu_layers: int | None = None; temperature: float | None = None
+@router.post("/models/{model_id}/download")
+def model_download(model_id: str):
+    try: return core.models.download(model_id)
+    except ValueError as e: raise HTTPException(404, str(e))
+@router.post("/models/{model_id}/load")
+def model_load(model_id: str):
+    try: return core.inference.ensure_loaded(model_id)
+    except ValueError as e: raise HTTPException(404, str(e))
+@router.post("/models/{model_id}/unload")
+def model_unload(model_id: str): return core.inference.unload(model_id)
+@router.delete("/models/{model_id}")
+def model_remove(model_id: str, confirmation_token: str = ""):
+    core.inference.unload(model_id)
+    try: return core.models.remove(model_id, confirmation_token)
+    except ValueError as e: raise HTTPException(404, str(e))
+@router.post("/models/{model_id}/config")
+def model_config(model_id: str, body: ModelConfigIn):
+    cfg = {k: v for k, v in body.model_dump().items() if v is not None}
+    core.inference.config[model_id] = {**core.inference.config.get(model_id, {}), **cfg}
+    core.memory.set_setting(f"model_config.{model_id}", core.inference.config[model_id])
+    return {"ok": True, "model": model_id, "config": core.inference.config[model_id],
+            "note": "Applicata al prossimo caricamento del modello."}
+@router.post("/models/select")
+def model_select(model_id: str | None = None):
+    core.router.manual_model = model_id or None
+    return {"ok": True, "manual_model": core.router.manual_model,
+            "mode": "manuale" if model_id else "automatica (Neural Router)"}
+@router.get("/models/updates")
+def model_updates(): return core.models.check_updates()
+@router.post("/inference/binary/download")
+def binary_download(): return core.inference.download_binary()
+@router.post("/chat")
+def chat(body: ChatIn):
+    return core.chat(body.text, body.history, thread_id=body.thread_id, project=body.project)
+@router.post("/chat/stream")
+def chat_stream(body: ChatIn):
+    def gen():
+        for chunk in core.chat_stream(body.text, body.history, thread_id=body.thread_id, project=body.project):
+            yield json.dumps(chunk, ensure_ascii=False) + "\n"
+    return StreamingResponse(gen(), media_type="application/x-ndjson")
+# conversazione persistente: thread, attività collegate, budget/cache
+@router.get("/threads")
+def threads_list(limit: int = 50): return {"threads": core.conversation.list_threads(limit)}
+@router.post("/threads")
+def thread_create(body: ThreadIn):
+    return core.conversation.create_thread(body.title, body.project)
+@router.get("/threads/{thread_id}")
+def thread_get(thread_id: str, message_limit: int = 200):
+    thread = core.conversation.get_thread(thread_id, include_messages=True,
+                                          message_limit=message_limit)
+    if not thread: raise HTTPException(404, "Thread inesistente.")
+    thread["activities"] = core.conversation.list_activities(thread_id=thread_id)
+    return thread
+@router.post("/activities")
+def activity_create(body: ActivityIn):
+    try:
+        return core.conversation.create_activity(
+            body.title, status=body.status, project=body.project,
+            thread_id=body.thread_id, scadenza=body.scadenza)
+    except ValueError as e: raise HTTPException(400, str(e))
+@router.get("/activities")
+def activities_list(status: str | None = None, project: str | None = None,
+                    thread_id: str | None = None, limit: int = 100):
+    return {"activities": core.conversation.list_activities(status, project, thread_id, limit)}
+@router.get("/conversation/status")
+def conversation_status(): return core.conversation.status()
+# memoria
+@router.get("/memory")
+def memory_list(category: str | None = None, limit: int = 100): return {"items": core.memory.list(category, limit)}
+@router.post("/memory")
+def memory_add(body: MemoryIn):
+    try: return core.memory.add(body.content, body.category, body.title, body.tags)
+    except ValueError as e: raise HTTPException(400, str(e))
+@router.get("/memory/search")
+def memory_search(q: str, limit: int = 8): return {"items": core.memory.search(q, limit)}
+@router.patch("/memory/{mid}")
+def memory_patch(mid: int, body: MemoryPatch):
+    out = core.memory.update(mid, body.content, body.title, body.category)
+    if not out: raise HTTPException(404, "Ricordo inesistente.")
+    return out
+@router.delete("/memory/{mid}")
+def memory_delete(mid: int, confirmation_token: str = ""):
+    ok, why = core.security.authorize("delete_memory", Permission.DESTRUCTIVE, confirmation_token)
+    if not ok: return {"ok": False, "error": why, "needs_confirmation": True}
+    return {"ok": core.memory.delete(mid)}
+@router.get("/memory/export")
+def memory_export(): return core.memory.export()
+@router.get("/graph")
+def graph(): return core.memory.graph()
+@router.post("/graph/nodes")
+def graph_node(body: NodeIn): return core.memory.upsert_node(body.id, body.label, body.kind, body.data)
+@router.post("/graph/edges")
+def graph_edge(body: EdgeIn):
+    try: return core.memory.add_edge(body.src, body.dst, body.relation, body.weight)
+    except ValueError as e: raise HTTPException(400, str(e))
+# agenti
+@router.get("/agents")
+def agents(): return {"agents": core.agents.catalog(), "tasks": core.agents.list_tasks()}
+@router.post("/agents/run")
+def agent_run(body: AgentIn): return core.agents.submit(body.agent, body.goal, wait=body.wait)
+@router.post("/agents/parallel")
+def agent_parallel(body: ParallelIn): return core.agents.run_parallel(body.jobs)
+# azioni e sicurezza
+@router.get("/actions")
+def actions(): return {"actions": core.actions.catalog(),
+                        "automations_enabled": core.security.automations_enabled,
+                        "grants": core.security.grants}
+@router.post("/confirmations")
+def confirm(body: ConfirmIn):
+    c = core.security.request_confirmation(body.action, body.detail)
+    return {"token": c.token, "action": c.action, "expires_at": c.expires,
+            "prompt": f"Conferma l'azione «{body.action}», signore?"}
+@router.post("/actions/run")
+def action_run(body: ActionIn):
+    p, a, t = body.params, body.action, body.confirmation_token
+    core.set_state("executing")
+    try:
+        if a == "open_url": return core.actions.open_url(p.get("url",""))
+        if a == "open_path": return core.actions.open_path(p.get("path",""))
+        if a == "open_app": return core.actions.open_app(p.get("name",""))
+        if a == "search_files": return core.actions.search_files(p.get("query",""), p.get("root",""))
+        if a == "powershell": return core.actions.powershell(p.get("command",""), t)
+        if a == "kill_process": return core.actions.kill_process(int(p.get("pid",0)), t)
+        if a == "set_volume": return core.actions.set_volume(int(p.get("percent",50)), t)
+        return {"ok": False, "error": f"Azione sconosciuta: {a}"}
+    finally: core.set_state("idle")
+@router.post("/kill-switch")
+def kill_switch(enabled: bool): return {"kill_switch": core.security.kill_switch(enabled)}
+@router.get("/audit")
+def audit(limit: int = 100): return {"items": core.security.audit_tail(limit)}
+@router.get("/events")
+def events(limit: int = 100): return {"items": core.events.history(limit)}
+# visione / voce / proattività / integrazioni / impostazioni
+@router.get("/vision/status")
+def vision_status(): return core.vision.status()
+@router.post("/vision/analyze")
+def vision_analyze(question: str = "Cosa vede sullo schermo, signore?", confirmation_token: str = ""):
+    return core.vision.analyze(question, confirmation_token)
+@router.get("/voice/capabilities")
+def voice_caps(): return core.status()["voice"]
+@router.post("/mic")
+def mic(enabled: bool):
+    core.mic_enabled = enabled
+    core.events.publish("mic.toggle", {"enabled": enabled}, "voice")
+    return {"mic_enabled": enabled, "indicator": "Microfono attivo" if enabled else "Microfono disattivato"}
+@router.get("/proactive")
+def proactive(): return {"do_not_disturb": core.proactive.dnd, "notices": core.proactive.list_notices(),
+                          "routines": core.proactive.routines()}
+@router.post("/proactive/check")
+def proactive_check(): return {"notices": core.proactive.check_system()}
+@router.post("/proactive/dnd")
+def proactive_dnd(enabled: bool): return {"do_not_disturb": core.proactive.set_dnd(enabled)}
+@router.post("/routines")
+def routine_add(body: RoutineIn): return core.proactive.add_routine(body.name, body.schedule, body.action)
+@router.get("/integrations")
+def integrations(): return {"items": core.integrations.status()}
+@router.post("/integrations/{name}")
+def integration_toggle(name: str, enabled: bool):
+    try: return core.integrations.set_enabled(name, enabled)
+    except ValueError: raise HTTPException(404, "Integrazione sconosciuta.")
+@router.get("/settings")
+def settings(): return {"settings": core.memory.all_settings()}
+@router.post("/settings")
+def setting_set(body: SettingIn):
+    core.memory.set_setting(body.key, body.value); return {"ok": True, "key": body.key}
+# aggiornamenti e Windows
+@router.get("/updates/check")
+def updates_check(): return core.updater.check()
+@router.post("/updates/download")
+def updates_download(installer_url: str, manifest_url: str, confirmation_token: str = ""):
+    return core.updater.download_and_verify(installer_url, manifest_url, confirmation_token)
+@router.post("/updates/install")
+def updates_install(installer: str, confirmation_token: str = ""):
+    return core.updater.install(installer, confirmation_token)
+@router.get("/windows")
+def windows_status(): return {"autostart": win.autostart_status(), "tray": win.tray_status()}
+@router.post("/windows/autostart")
+def windows_autostart(enabled: bool): return win.set_autostart(enabled)
+# UI sistema
+_UI = Path(__file__).with_name("ui.html")
+@router.get("/ui", include_in_schema=False)
+def ui(): return FileResponse(_UI)
+
+
+# --- Cloud core: provider, dispositivi, coda, notifiche, sync ---
+@router.get("/cloud")
+def cloud_status(): return core.providers.status()
+@router.get("/devices")
+def devices(): return {"devices": core.auth.devices()}
+class DeviceIn(BaseModel): name: str; kind: str = "windows"
+@router.post("/devices")
+def device_register(body: DeviceIn): return core.auth.register_device(body.name, body.kind)
+@router.delete("/devices/{device_id}")
+def device_revoke(device_id: str): return {"ok": core.auth.revoke(device_id)}
+@router.get("/queue")
+def queue_list(): return {"tasks": core.queue.list()}
+class QueueIn(BaseModel): kind: str; payload: dict = {}; run_at: float | None = None
+@router.post("/queue")
+def queue_add(body: QueueIn): return core.queue.enqueue(body.kind, body.payload, body.run_at)
+@router.post("/worker/run-once")
+def worker_once(): return core.worker.run_once()
+@router.get("/notifications")
+def notifications_status(): return core.notifications.status()
+class NotifyIn(BaseModel): title: str; body: str; priority: int = 2
+@router.post("/notifications/send")
+def notifications_send(body: NotifyIn): return core.notifications.send(body.title, body.body, body.priority)
+@router.get("/sync/export")
+def sync_export(): return {"memory": core.memory.export(), "settings": core.memory.all_settings()}
+class SyncIn(BaseModel): memories: list[dict] = []
+@router.post("/sync/import")
+def sync_import(body: SyncIn):
+    imported = 0
+    for m in body.memories:
+        try:
+            core.memory.add(m.get("content",""), m.get("category","long_term"), m.get("title","")); imported += 1
+        except Exception: pass
+    return {"ok": True, "imported": imported}
+
+
+from fastapi.responses import JSONResponse, PlainTextResponse
+@router.get("/manifest.webmanifest", include_in_schema=False)
+def manifest():
+    return JSONResponse({"name":"JARVIS","short_name":"JARVIS","start_url":"/api/system/ui",
+      "display":"standalone","background_color":"#02060d","theme_color":"#041220",
+      "icons":[{"src":"data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><circle cx='50' cy='50' r='38' fill='none' stroke='%2350c8ff' stroke-width='6'/><circle cx='50' cy='50' r='12' fill='%23a0e6ff'/></svg>",
+                "sizes":"any","type":"image/svg+xml"}]})
+@router.get("/sw.js", include_in_schema=False)
+def service_worker():
+    return PlainTextResponse(
+      "self.addEventListener('fetch',e=>{e.respondWith(fetch(e.request).catch(()=>caches.match('/api/system/ui')))});"
+      "self.addEventListener('install',e=>{e.waitUntil(caches.open('jarvis-v1').then(c=>c.add('/api/system/ui')))});",
+      media_type="application/javascript")
