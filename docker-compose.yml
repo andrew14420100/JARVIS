@@ -5,8 +5,12 @@ services:
     restart: unless-stopped
     env_file: .env
     environment:
-      # Obbligatorio per bind remoto: generarlo sul server, mai nel repo.
-      JARVIS_API_TOKEN: ${JARVIS_API_TOKEN:?Imposta JARVIS_API_TOKEN in .env}
+      JARVIS_DATA_DIR: /app/data
+      JARVIS_SERVER_MODE: "1"
+      # JARVIS_API_TOKEN obbligatorio per bind remoto: da .env sul server, mai nel repo.
+    logging:
+      driver: json-file
+      options: {max-size: "10m", max-file: "3"}
     volumes:
       - jarvis-data:/app/data
     ports:
@@ -25,6 +29,15 @@ services:
     volumes:
       - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
       - caddy-data:/data
+  asterisk:
+    build: deploy/asterisk
+    container_name: jarvis-asterisk
+    profiles: ["telephony"]
+    restart: unless-stopped
+    network_mode: host
+    volumes:
+      - ./deploy/asterisk/pjsip.conf:/etc/asterisk/pjsip.conf:ro
+      - ./deploy/asterisk/extensions.conf:/etc/asterisk/extensions.conf:ro
 volumes:
   jarvis-data:
   caddy-data:

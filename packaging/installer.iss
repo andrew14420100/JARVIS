@@ -1,8 +1,10 @@
 ; Inno Setup — installer per-utente, senza amministratore, dati preservati.
 #define MyAppName "JARVIS"
-#define MyAppVersion "1.0.0"
+#ifndef MyAppVersion
+#error MyAppVersion deve essere passata da CI: ISCC /DMyAppVersion=0.1.<run_number> (o tag)
+#endif
 [Setup]
-AppId={{8F3A2B10-4C5D-4E6F-9A1B-JARVIS000001}
+AppId={{8F3A2B10-4C5D-4E6F-9A1B-0123456789AB}
 AppName={#MyAppName}
 AppVersion={#MyAppVersion}
 DefaultDirName={localappdata}\Programs\JARVIS

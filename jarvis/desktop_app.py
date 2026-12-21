@@ -18,14 +18,19 @@ def build_app() -> FastAPI:
     token = os.environ.get("JARVIS_API_TOKEN", "")
     @app.middleware("http")
     async def auth(request: Request, call_next):
-        if token and request.url.path.startswith("/api/"):
+        public = {"/api/system/ui", "/api/system/manifest.webmanifest", "/api/system/sw.js"}
+        if token and request.url.path.startswith("/api/") and request.url.path not in public:
             given = request.headers.get("authorization", "").removeprefix("Bearer ").strip()
             if not secrets.compare_digest(given, token):
                 return JSONResponse({"error": "Token API non valido."}, status_code=401)
         return await call_next(request)
     app.include_router(system_router)
     @app.get("/healthz")
-    def healthz(): return {"ok": True, "state": core.state, "models": core.router.available_models()}
+    def healthz():
+        ops = core.ops.status()
+        return {"ok": ops["db_integrity_ok"], "state": core.state,
+                "models": core.router.available_models(),
+                "uptime_seconds": ops["uptime_seconds"], "backups": ops["backup"]["count"]}
     return app
 
 def main() -> None:
@@ -37,6 +42,8 @@ def main() -> None:
     if args.host not in ("127.0.0.1", "localhost", "::1") and not os.environ.get("JARVIS_API_TOKEN"):
         raise SystemExit("Bind remoto rifiutato senza JARVIS_API_TOKEN, signore.")
     core.inference.start_watchdog()
+    core.backups.start_scheduler()  # backup automatici H24 con rotazione
+    core.worker.start()  # attività in background anche a dispositivi spenti
     url = f"http://127.0.0.1:{args.port}/api/system/ui"
     if args.tray:
         from jarvis.system.windows import run_tray
@@ -50,6 +57,8 @@ def main() -> None:
     try:
         uvicorn.run(build_app(), host=args.host, port=args.port, log_level="info")
     finally:
+        core.worker.stop()
+        core.backups.stop_scheduler()
         core.inference.stop_all()
 
 if __name__ == "__main__":

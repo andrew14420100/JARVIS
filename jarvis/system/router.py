@@ -49,8 +49,8 @@ def _size_b(model: str) -> float:
     return float(m.group(1)) if m else 7.0
 
 ROLE_PREFS = {
- "fast": ["qwen3-4b","ministral-8b","qwen3-8b"],
- "conversation": ["ministral-8b","qwen3-8b","qwen3-4b"],
+ "fast": ["qwen3-4b","ministral-8b","qwen3-8b","qwen25-05b-emergency"],
+ "conversation": ["ministral-8b","qwen3-8b","qwen3-4b","qwen25-05b-emergency"],
  "reasoning": ["qwen3-14b","qwen3-8b","ministral-8b"],
  "coding": ["qwen25-coder-14b","qwen3-14b","qwen3-8b"],
  "planning": ["qwen3-14b","qwen3-8b","ministral-8b"],

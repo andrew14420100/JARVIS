@@ -1,12 +1,15 @@
 """JARVIS Core: coordinamento di tutti i sottosistemi, personalità Lei/signore."""
 from __future__ import annotations
-import re, time
+import os, re, time
+from pathlib import Path
 from typing import Any, Iterator
 from .actions import ActionEngine
 from .auth import AuthStore
 from .cloud import ProviderRouter, QuotaTracker
 from .conversation import ConversationEngine, estimate_tokens
 from .notifications import Notifications
+from .ops import BackupManager, OpsMonitor
+from .telephony import TelephonyEngine
 from .queue import CloudWorker, TaskQueue
 from .agents import AgentSystem
 from .events import EventBus
@@ -26,15 +29,20 @@ from . import windows as win
 VERSION = "1.0.0"
 
 class JarvisCore:
-    def __init__(self, db_path: str = "data/jarvis_system.sqlite3",
-                 audit_path: str = "data/audit_log.jsonl", models_dir: str = "data/models",
+    def __init__(self, db_path: str | None = None, audit_path: str | None = None,
+                 models_dir: str | None = None,
                  conversation: ConversationEngine | None = None):
+        data_dir = Path(os.environ.get("JARVIS_DATA_DIR", "data"))
+        db_path = db_path or str(data_dir / "jarvis_system.sqlite3")
+        audit_path = audit_path or str(data_dir / "audit_log.jsonl")
+        models_dir = models_dir or str(data_dir / "models")
+        Path(db_path).parent.mkdir(parents=True, exist_ok=True)
         self.events = EventBus()
         self.security = SecurityEngine(audit_path)
         self.memory = MemoryEngine(db_path)
         self.memory.seed_real_projects()
         self.models = ModelManager(models_dir, self.security)
-        self.inference = InferenceEngine(self.models, self.security)
+        self.inference = InferenceEngine(self.models, self.security, bin_dir=str(data_dir / 'bin'))
         self.router = NeuralRouter(self.models, self.inference, self.security)
         self.actions = ActionEngine(self.security)
         self.providers = ProviderRouter(self.router, QuotaTracker(db_path))
@@ -51,6 +59,9 @@ class JarvisCore:
         self.queue = TaskQueue(db_path)
         self.notifications = Notifications(self.proactive)
         self.worker = CloudWorker(self)
+        self.backups = BackupManager(db_path)
+        self.ops = OpsMonitor(db_path, self.backups, time.time())
+        self.telephony = TelephonyEngine(core=self)
         self.state = "idle"; self.mic_enabled = True; self.started_at = time.time()
         self.events.publish("core.started", {"version": VERSION}, "core")
     # stato
@@ -68,7 +79,9 @@ class JarvisCore:
                 "integrations": self.integrations.status(),
                 "cloud": self.providers.status(), "notifications": self.notifications.status(),
                 "devices": self.auth.devices(), "queue": self.queue.list(10),
-                "conversation": self.conversation.status()}
+                "conversation": self.conversation.status(),
+                "ops": self.ops.status(self.providers.status().get("warnings", [])),
+                "telephony": self.telephony.status()}
     def set_state(self, state: str) -> str:
         self.state = state; self.events.publish("core.state", {"state": state}, "core"); return state
     # conversazione

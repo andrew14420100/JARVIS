@@ -258,6 +258,24 @@ def notifications_status(): return core.notifications.status()
 class NotifyIn(BaseModel): title: str; body: str; priority: int = 2
 @router.post("/notifications/send")
 def notifications_send(body: NotifyIn): return core.notifications.send(body.title, body.body, body.priority)
+@router.get("/ops")
+def ops_status(): return core.ops.status(core.providers.status().get("warnings", []))
+@router.get("/backups")
+def backups_list(): return {"backups": core.backups.list(), "status": core.backups.status()}
+@router.post("/backups")
+def backup_create(label: str = "manuale"): return core.backups.create(label)
+@router.post("/backups/{name}/verify")
+def backup_verify(name: str): return core.backups.verify(name)
+@router.post("/backups/{name}/restore")
+def backup_restore(name: str, confirmation_token: str = ""):
+    ok, why = core.security.authorize("restore_backup", Permission.DESTRUCTIVE, confirmation_token)
+    if not ok: return {"ok": False, "error": why, "needs_confirmation": True}
+    return core.backups.restore(name)
+@router.get("/telephony/status")
+def telephony_status(): return core.telephony.status()
+@router.post("/telephony/outbound")
+def telephony_outbound(number: str, authorized: bool = False):
+    return core.telephony.outbound_call(number, authorized)
 @router.get("/sync/export")
 def sync_export(): return {"memory": core.memory.export(), "settings": core.memory.all_settings()}
 class SyncIn(BaseModel): memories: list[dict] = []

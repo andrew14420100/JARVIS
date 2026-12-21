@@ -3,6 +3,7 @@ from __future__ import annotations
 import os, smtplib
 from email.message import EmailMessage
 import httpx
+from .net import http_client
 
 class Notifications:
     def __init__(self, proactive):
@@ -18,7 +19,7 @@ class Notifications:
         url = os.environ.get("JARVIS_NOTIFY_WEBHOOK_URL","")
         if url:
             try:
-                with httpx.Client(timeout=15) as c:
+                with http_client(timeout=15) as c:
                     r = c.post(url, json={"title": title, "body": body, "priority": priority})
                     delivered["webhook"] = r.status_code < 300
             except Exception as exc: delivered["webhook"] = False; delivered["webhook_error"] = str(exc)

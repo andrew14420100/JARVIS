@@ -246,13 +246,14 @@ def test_modelli_groq_per_compito_e_override_env(monkeypatch):
 
 def test_provider_default_completi_e_openrouter_free_specifico(monkeypatch):
     for var in ("GROQ_API_KEY", "NVIDIA_API_KEY", "SAMBANOVA_API_KEY", "OVH_API_KEY",
-                "COHERE_API_KEY", "OPENROUTER_API_KEY", "GEMINI_API_KEY"):
+                "COHERE_API_KEY", "OPENROUTER_API_KEY", "GEMINI_API_KEY",
+                "JARVIS_ENABLE_KILO_TRIAL", "JARVIS_ENABLE_COHERE_TRIAL", "JARVIS_ENABLE_GEMINI_FREE"):
         monkeypatch.delenv(var, raising=False)
     providers = {p.name: p for p in build_default_providers()}
 
     assert set(providers) == {
         "groq-free", "cloudflare-workers-ai", "ovhcloud-ai-endpoints", "sambanova-free",
-        "nvidia-nim", "openrouter-free", "huggingface-inference", "cohere-trial",
+        "nvidia-nim", "openrouter-free", "huggingface-inference", "kilo-anon-trial", "cohere-trial",
         "gemini-free-optin"}
     assert providers["nvidia-nim"].base == "https://integrate.api.nvidia.com/v1"
     openrouter = providers["openrouter-free"]
@@ -260,5 +261,8 @@ def test_provider_default_completi_e_openrouter_free_specifico(monkeypatch):
     assert openrouter.model_for("conversation").endswith(":free")
     assert openrouter.model_for("conversation") != "openrouter/free"
     assert "trial" in providers["cohere-trial"].free_note.lower()
+    # Provider anonimo di prova: presente ma disattivato senza opt-in esplicito.
+    assert providers["kilo-anon-trial"].enabled() is False
+    assert "PROVA" in providers["kilo-anon-trial"].free_note
     # Senza chiavi nessun provider cloud risulta configurato: niente finzioni.
     assert not any(p.configured() for p in providers.values())

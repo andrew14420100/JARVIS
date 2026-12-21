@@ -26,6 +26,7 @@ from email.utils import parsedate_to_datetime
 from pathlib import Path
 
 import httpx
+from .net import http_client
 
 # Status HTTP che indicano quota/crediti esauriti o accesso free revocato:
 # scatta il circuit breaker (cooldown) e la rotazione al provider successivo.
@@ -34,6 +35,13 @@ QUOTA_STATUS_CODES = {429, 402, 403}
 # 429 = rate limit temporaneo; 402/403 = quota/crediti finiti, di solito reset giornaliero.
 DEFAULT_COOLDOWN_SECONDS = {429: 900, 402: 86_400, 403: 86_400}
 BUDGET_WARNING_RATIO = 0.8  # avviso nello status all'80% del budget giornaliero
+# Tetti giornalieri prudenti (richieste) sotto le quote free verificate dic 2026.
+DEFAULT_DAILY_REQUEST_BUDGETS = {
+    "openrouter-free": 45, "cohere-trial": 20, "huggingface-inference": 50,
+    "kilo-anon-trial": 100, "nvidia-nim": 500, "sambanova-free": 200, "ovhcloud-ai-endpoints": 200,
+}
+# Provider anonimi/di prova: mai per dati sensibili, etichettati in UI/status.
+TRIAL_OR_ANON_PROVIDERS = {"cohere-trial", "kilo-anon-trial"}
 
 TASKS = ("fast", "conversation", "reasoning", "coding", "planning", "research", "vision")
 
@@ -43,25 +51,25 @@ TASKS = ("fast", "conversation", "reasoning", "coding", "planning", "research", 
 TASK_CHAINS: dict[str, list[str]] = {
     "fast": ["groq-free", "cloudflare-workers-ai", "sambanova-free", "nvidia-nim",
              "ovhcloud-ai-endpoints", "openrouter-free", "huggingface-inference",
-             "cohere-trial", "gemini-free-optin"],
+             "kilo-anon-trial", "kilo-anon-trial", "cohere-trial", "gemini-free-optin"],
     "conversation": ["groq-free", "cloudflare-workers-ai", "ovhcloud-ai-endpoints",
                      "sambanova-free", "nvidia-nim", "openrouter-free",
-                     "huggingface-inference", "cohere-trial", "gemini-free-optin"],
+                     "huggingface-inference", "kilo-anon-trial", "kilo-anon-trial", "cohere-trial", "gemini-free-optin"],
     "reasoning": ["groq-free", "cloudflare-workers-ai", "nvidia-nim", "sambanova-free",
                   "ovhcloud-ai-endpoints", "openrouter-free", "huggingface-inference",
-                  "cohere-trial", "gemini-free-optin"],
+                  "kilo-anon-trial", "kilo-anon-trial", "cohere-trial", "gemini-free-optin"],
     "coding": ["groq-free", "cloudflare-workers-ai", "sambanova-free", "nvidia-nim",
                "ovhcloud-ai-endpoints", "openrouter-free", "huggingface-inference",
-               "cohere-trial", "gemini-free-optin"],
+               "kilo-anon-trial", "kilo-anon-trial", "cohere-trial", "gemini-free-optin"],
     "planning": ["groq-free", "cloudflare-workers-ai", "nvidia-nim", "ovhcloud-ai-endpoints",
                  "sambanova-free", "openrouter-free", "huggingface-inference",
-                 "cohere-trial", "gemini-free-optin"],
+                 "kilo-anon-trial", "kilo-anon-trial", "cohere-trial", "gemini-free-optin"],
     "research": ["groq-free", "cloudflare-workers-ai", "ovhcloud-ai-endpoints", "nvidia-nim",
                  "sambanova-free", "openrouter-free", "huggingface-inference",
-                 "cohere-trial", "gemini-free-optin"],
+                 "kilo-anon-trial", "kilo-anon-trial", "cohere-trial", "gemini-free-optin"],
     "vision": ["cloudflare-workers-ai", "nvidia-nim", "openrouter-free",
                "huggingface-inference", "groq-free", "sambanova-free",
-               "ovhcloud-ai-endpoints", "cohere-trial", "gemini-free-optin"],
+               "ovhcloud-ai-endpoints", "kilo-anon-trial", "kilo-anon-trial", "cohere-trial", "gemini-free-optin"],
 }
 
 
@@ -246,7 +254,7 @@ class CloudflareWorkersAI(CloudProvider):
     def chat(self, messages, task):
         model = self.model_for(task)
         url = f"https://api.cloudflare.com/client/v4/accounts/{self.account}/ai/run/{model}"
-        with httpx.Client(timeout=120) as c:
+        with http_client(timeout=120) as c:
             r = c.post(url, headers={"Authorization": f"Bearer {self.token}"},
                        json={"messages": messages})
             r.raise_for_status()
@@ -272,7 +280,7 @@ class HuggingFaceInference(CloudProvider):
         return self.model
 
     def chat(self, messages, task):
-        with httpx.Client(timeout=120) as c:
+        with http_client(timeout=120) as c:
             r = c.post("https://router.huggingface.co/v1/chat/completions",
                        headers={"Authorization": f"Bearer {self.token}"},
                        json={"model": self.model, "messages": messages})
@@ -320,7 +328,7 @@ class OpenAICompatFree(CloudProvider):
 
     def chat(self, messages, task):
         model = self.model_for(task)
-        with httpx.Client(timeout=120) as c:
+        with http_client(timeout=120) as c:
             r = c.post(f"{self.base.rstrip('/')}/chat/completions",
                        headers={"Authorization": f"Bearer {self.key}"},
                        json={"model": model, "messages": messages})
@@ -340,6 +348,42 @@ GROQ_TASK_MODELS = {
     "research": "openai/gpt-oss-120b",
     "vision": "openai/gpt-oss-20b",  # niente vision: la catena vision lo mette in coda
 }
+
+
+class AnonymousTrialProvider(CloudProvider):
+    """Provider di PROVA anonimo senza chiave (Kilo AI Gateway, modelli :free).
+
+    Opt-in esplicito JARVIS_ENABLE_KILO_TRIAL=1: i modelli free possono
+    addestrarsi sui prompt secondo il catalogo Kilo, quindi mai dati
+    sensibili e mai cervello principale. Nessun header Authorization:
+    il gateway rifiuta chiavi inventate.
+    """
+    name = "kilo-anon-trial"
+    free_note = ("PROVA anonima senza chiave: modelli :free Kilo, ~100-200 req/ora per IP "
+                 "(verificato dic 2026, ricontrollare). Opt-in JARVIS_ENABLE_KILO_TRIAL=1.")
+    privacy_note = ("ATTENZIONE PROVA: i modelli free Kilo possono usare i prompt per "
+                    "addestramento/miglioramento. Mai dati personali o sensibili.")
+    opt_in_env = "JARVIS_ENABLE_KILO_TRIAL"
+
+    def __init__(self):
+        self.base = os.environ.get("KILO_BASE_URL", "https://api.kilo.ai/api/gateway")
+        self.model = os.environ.get("JARVIS_KILO_MODEL", "kilo-auto/free")
+
+    def configured(self):
+        return self.enabled()
+
+    def model_for(self, task):
+        return self.model
+
+    def chat(self, messages, task):
+        with http_client(timeout=90, follow_redirects=True) as c:
+            r = c.post(f"{self.base.rstrip('/')}/chat/completions",
+                       json={"model": self.model, "messages": messages})
+            r.raise_for_status()
+            data = r.json()
+        return {"ok": True, "content": data["choices"][0]["message"].get("content", ""),
+                "provider": self.name, "model": data.get("model", self.model),
+                "usage": data.get("usage", {})}
 
 
 def build_default_providers() -> list[CloudProvider]:
@@ -379,11 +423,13 @@ def build_default_providers() -> list[CloudProvider]:
             free_note="OpenRouter modelli :free: ~20 RPM e quota giornaliera ridotta (50/giorno senza crediti); modello da ricontrollare.",
             privacy_note="I prompt vanno al provider a monte scelto da OpenRouter: privacy variabile per modello."),
         HuggingFaceInference(),
+        AnonymousTrialProvider(),
         OpenAICompatFree(
             "cohere-trial", "COHERE_BASE_URL", "COHERE_API_KEY", "JARVIS_COHERE_MODEL",
             "https://api.cohere.com/compatibility/v1", "command-a-03-2025",
-            free_note="Cohere: SOLO chiave trial (limiti bassi, uso non produttivo secondo i termini): non è un free tier permanente.",
-            privacy_note="Trial Cohere: verificare ritenzione/uso dati nei termini trial."),
+            free_note="Cohere: SOLO chiave trial (limiti bassi, uso non produttivo): OPT-IN con JARVIS_ENABLE_COHERE_TRIAL=1, mai percorso di serie.",
+            privacy_note="Trial Cohere: verificare ritenzione/uso dati nei termini trial.",
+            opt_in_env="JARVIS_ENABLE_COHERE_TRIAL"),
         OpenAICompatFree(
             "gemini-free-optin", "GEMINI_BASE_URL", "GEMINI_API_KEY", "JARVIS_GEMINI_MODEL",
             "https://generativelanguage.googleapis.com/v1beta/openai/",
@@ -424,6 +470,10 @@ class ProviderRouter:
             "requests": _env_number(_budget_env_name(provider.name, "requests")),
             "tokens": _env_number(_budget_env_name(provider.name, "tokens")),
         }
+        # Budget zero-costi di serie: tetti prudenti sotto le quote free note,
+        # così JARVIS si ferma PRIMA di qualsiasi soglia a pagamento.
+        if limits["requests"] is None:
+            limits["requests"] = DEFAULT_DAILY_REQUEST_BUDGETS.get(provider.name)
         if provider.name == "cloudflare-workers-ai":
             limits["neurons"] = float(self.daily_neuron_budget)
         for kind, limit in limits.items():
@@ -467,6 +517,13 @@ class ProviderRouter:
                 "cooldown": cooldowns.get(p.name),
             })
         return {"providers": providers,
+                "anti_charge": {
+                    "policy": "budget zero: solo tier gratuiti, stop a quota, nessuna carta nei percorsi scelti",
+                    "paid_providers_enabled": False,
+                    "trial_or_anon_providers": sorted(TRIAL_OR_ANON_PROVIDERS),
+                    "gemini_free_opt_in": _env_flag("JARVIS_ENABLE_GEMINI_FREE"),
+                    "cohere_trial_opt_in": _env_flag("JARVIS_ENABLE_COHERE_TRIAL"),
+                },
                 "task_chains": TASK_CHAINS,
                 "warnings": warnings,
                 "local_accelerator_models": self.local.available_models(),

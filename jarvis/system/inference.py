@@ -5,14 +5,15 @@ binario incluso nell'installer (packaging/windows) o scaricato/verificato al pri
 dalle release ufficiali ggml-org/llama.cpp. Carico/scarico dinamico, watchdog, idle unload.
 """
 from __future__ import annotations
-import json, os, platform, shutil, socket, subprocess, threading, time, zipfile
+import json, os, platform, shutil, socket, subprocess, tarfile, threading, time, zipfile
 from pathlib import Path
 from typing import Any, Iterator
 import httpx
+from .net import http_client
 from .models import CatalogModel, ModelManager
 from .monitor import gpu_status, system_snapshot
 
-LLAMA_RELEASE_API = "https://api.github.com/repos/ggml-org/llama.cpp/releases/latest"
+LLAMA_RELEASE_API = "https://api.github.com/repos/ggml-org/llama.cpp/releases?per_page=5"
 
 def hardware() -> dict[str, Any]:
     snap = system_snapshot(top_processes=0)
@@ -41,14 +42,17 @@ class LlamaServerProcess:
                "-t", str(self.threads), "--jinja"]
         if self.mmproj: cmd += ["--mmproj", str(self.mmproj)]
         flags = subprocess.CREATE_NO_WINDOW if platform.system() == "Windows" else 0
+        env = dict(os.environ)
+        # Librerie condivise llama.cpp stanno accanto al binario.
+        env["LD_LIBRARY_PATH"] = str(self.binary.parent) + os.pathsep + env.get("LD_LIBRARY_PATH", "")
         self.proc = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                                     creationflags=flags)
+                                     creationflags=flags, env=env)
         self.started_at = time.time(); deadline = time.time() + wait_seconds
         while time.time() < deadline:
             if self.proc.poll() is not None:
                 return {"ok": False, "error": f"llama-server terminato con codice {self.proc.returncode} (modello {self.model.id})."}
             try:
-                with httpx.Client(timeout=2) as c:
+                with http_client(timeout=2) as c:
                     if c.get(f"http://127.0.0.1:{self.port}/health").status_code == 200:
                         self.last_used = time.time(); return {"ok": True, "port": self.port}
             except Exception: time.sleep(0.5)
@@ -91,21 +95,36 @@ class InferenceEngine:
         return {"installed": bool(b), "path": str(b) if b else None,
                 "source": "incluso nell'installer o scaricato verificato al primo avvio dalle release ggml-org/llama.cpp"}
     def download_binary(self) -> dict:
-        """Scarica build Windows CUDA (o CPU) da release ufficiale; verifica via API GitHub digest se presente."""
-        if platform.system() != "Windows":
-            return {"ok": False, "error": "Download binario CUDA previsto su Windows; qui dichiaro non eseguito."}
+        """Scarica llama.cpp ufficiale per l'host (Windows CUDA/CPU, Linux x64/ARM64
+        per Oracle Always Free) verificando il digest GitHub quando presente."""
+        system = platform.system(); machine = platform.machine().lower()
         try:
-            with httpx.Client(timeout=30, follow_redirects=True) as c:
+            with http_client(timeout=30, follow_redirects=True) as c:
                 rel = c.get(LLAMA_RELEASE_API, headers={"User-Agent":"JARVIS-local"}); rel.raise_for_status()
-                assets = rel.json().get("assets", [])
-                cuda = next((a for a in assets if "win" in a["name"].lower() and "cuda" in a["name"].lower()
-                             and a["name"].endswith(".zip") and "cudart" not in a["name"].lower()), None)
-                cudart = next((a for a in assets if "cudart" in a["name"].lower() and a["name"].endswith(".zip")), None)
-                cpu = next((a for a in assets if "win" in a["name"].lower() and "cpu" in a["name"].lower()
-                            and a["name"].endswith(".zip")), None)
-                chosen = cuda or cpu
-                if not chosen: return {"ok": False, "error": "Nessun asset Windows trovato nella release llama.cpp."}
-                for asset in [a for a in (chosen, cudart if cuda else None) if a]:
+                releases = rel.json()
+                if isinstance(releases, dict): releases = [releases]
+                # "latest" può puntare a una release senza binari: prendi la prima con asset.
+                assets = next((r.get("assets", []) for r in releases if r.get("assets")), [])
+                def pick(*needles, exclude=()):
+                    return next((a for a in assets
+                                 if all(n in a["name"].lower() for n in needles)
+                                 and not any(x in a["name"].lower() for x in exclude)
+                                 and a["name"].lower().endswith((".zip", ".tar.gz"))), None)
+                chosen = cudart = None; cuda = False
+                if system == "Windows":
+                    chosen = pick("win", "cuda", exclude=("cudart",)); cuda = bool(chosen)
+                    cudart = pick("cudart") if cuda else None
+                    chosen = chosen or pick("win", "cpu") or pick("win", "x64", exclude=("cudart",))
+                elif system == "Linux":
+                    arch = "arm64" if machine in ("aarch64", "arm64") else "x64"
+                    chosen = next((a for a in assets
+                                   if a["name"].lower().endswith(f"bin-ubuntu-{arch}.tar.gz")), None)
+                elif system == "Darwin":
+                    arch = "arm64" if machine in ("arm64", "aarch64") else "x64"
+                    chosen = pick("macos", arch)
+                if not chosen:
+                    return {"ok": False, "error": f"Nessun asset llama.cpp per {system}/{machine} nella release ufficiale."}
+                for asset in [a for a in (chosen, cudart) if a]:
                     dest = self.bin_dir / asset["name"]
                     with c.stream("GET", asset["browser_download_url"]) as r:
                         r.raise_for_status()
@@ -113,16 +132,50 @@ class InferenceEngine:
                             for chunk in r.iter_bytes(1024*512): fh.write(chunk)
                     digest = asset.get("digest") or ""
                     if digest.startswith("sha256:"):
-                        actual = ModelManager.sha256_file(dest)
-                        if actual != digest[7:]:
+                        if ModelManager.sha256_file(dest) != digest[7:]:
                             dest.unlink(missing_ok=True)
                             return {"ok": False, "error": f"Hash binario {asset['name']} non corrispondente: rifiutato."}
-                    with zipfile.ZipFile(dest) as z: z.extractall(self.bin_dir)
+                    self._extract_safely(dest)
+                    dest.unlink(missing_ok=True)
             b = self.find_binary()
-            return {"ok": bool(b), "path": str(b) if b else None, "cuda_build": bool(cuda),
-                    "fallback_cpu": not bool(cuda)}
+            if b and system != "Windows":
+                b.chmod(b.stat().st_mode | 0o111)
+            return {"ok": bool(b), "path": str(b) if b else None, "cuda_build": cuda,
+                    "asset": chosen["name"], "platform": f"{system}/{machine}",
+                    "fallback_cpu": not cuda}
         except Exception as exc:
             return {"ok": False, "error": f"Download llama.cpp fallito: {exc}"}
+    def _extract_safely(self, archive: Path) -> None:
+        """Estrae zip/tar.gz rifiutando path traversal fuori da bin_dir."""
+        root = self.bin_dir.resolve()
+        def safe(name: str) -> Path:
+            target = (root / name).resolve()
+            if root not in target.parents and target != root:
+                raise RuntimeError(f"Archivio con percorso non sicuro: {name}")
+            return target
+        if archive.name.endswith(".zip"):
+            with zipfile.ZipFile(archive) as z:
+                for info in z.infolist():
+                    if (info.external_attr >> 16) & 0o170000 == 0o120000:
+                        target = safe(info.filename); target.parent.mkdir(parents=True, exist_ok=True)
+                        link = Path(z.read(info.filename).decode()).name
+                        if link and not target.exists():
+                            target.symlink_to(link)
+                    elif not info.is_dir():
+                        target = safe(info.filename); target.parent.mkdir(parents=True, exist_ok=True)
+                        target.write_bytes(z.read(info.filename))
+        else:
+            with tarfile.open(archive) as t:
+                for member in t.getmembers():
+                    if member.issym() or member.islnk():
+                        target = safe(member.name); target.parent.mkdir(parents=True, exist_ok=True)
+                        link = Path(member.linkname).name  # solo symlink intra-cartella
+                        if link and not target.exists():
+                            target.symlink_to(link)
+                    elif member.isfile():
+                        target = safe(member.name); target.parent.mkdir(parents=True, exist_ok=True)
+                        src = t.extractfile(member)
+                        if src: target.write_bytes(src.read())
     # carico/scarico con budget
     def loaded_vram_est(self) -> float:
         return sum(s.model.vram_gb_est for s in self.servers.values() if s.alive())
@@ -147,11 +200,17 @@ class InferenceEngine:
                 if self.security: self.security.audit("model.unload_budget", "ok", {"model": victim.model.id})
             cfg = self.config.get(model_id, {})
             hw = hardware()
+            emergency = model_id == os.environ.get("JARVIS_EMERGENCY_MODEL", "qwen25-05b-emergency")
+            server_mode = os.environ.get("JARVIS_SERVER_MODE", "").strip() in ("1", "true", "yes")
             gpu_layers = int(cfg.get("gpu_layers", 999 if hw["cuda_expected"] else 0))
+            if emergency or server_mode:
+                gpu_layers = 0  # emergenza/server gratuito: CPU, RAM contenuta
             mmproj = self.models.dir / model.mmproj_file if model.mmproj_file else None
+            ctx_default = 4096 if emergency else min(model.context, 16384)
+            threads_default = min(4, os.cpu_count() or 2) if emergency else max(4, (os.cpu_count() or 8)//2)
             server = LlamaServerProcess(binary, model, path, mmproj if mmproj and mmproj.is_file() else None,
-                                        int(cfg.get("ctx", min(model.context, 16384))), gpu_layers,
-                                        int(cfg.get("threads", max(4, (os.cpu_count() or 8)//2))))
+                                        int(cfg.get("ctx", ctx_default)), gpu_layers,
+                                        int(cfg.get("threads", threads_default)))
             out = server.start()
             if not out.get("ok"): return out
             self.servers[model_id] = server
@@ -196,9 +255,10 @@ class InferenceEngine:
         if not loaded.get("ok"): return loaded
         server = self.servers[model_id]; t0 = time.monotonic()
         try:
-            with httpx.Client(timeout=180) as c:
+            with http_client(timeout=180) as c:
                 r = c.post(f"{server.base_url}/chat/completions",
-                           json={"model": model_id, "messages": messages, "temperature": temperature})
+                           json={"model": model_id, "messages": messages, "temperature": temperature,
+                           "max_tokens": int(os.environ.get("JARVIS_EMERGENCY_MAX_TOKENS", "160")) if model_id == os.environ.get("JARVIS_EMERGENCY_MODEL", "qwen25-05b-emergency") else int(os.environ.get("JARVIS_LOCAL_MAX_TOKENS", "512"))})
                 r.raise_for_status(); data = r.json()
             msg = data["choices"][0]["message"]; usage = data.get("usage", {})
             server.tokens_generated += int(usage.get("completion_tokens") or 0)
@@ -212,7 +272,7 @@ class InferenceEngine:
         if not loaded.get("ok"): yield {"type":"error","error":loaded.get("error","Modello non disponibile.")}; return
         server = self.servers[model_id]; t0 = time.monotonic()
         try:
-            with httpx.Client(timeout=180) as c:
+            with http_client(timeout=180) as c:
                 with c.stream("POST", f"{server.base_url}/chat/completions",
                               json={"model":model_id,"messages":messages,"temperature":temperature,"stream":True}) as r:
                     r.raise_for_status()

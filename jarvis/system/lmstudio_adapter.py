@@ -4,14 +4,16 @@ from __future__ import annotations
 import os, platform, shutil, socket
 from pathlib import Path
 from typing import Any
-import httpx, psutil
+import httpx
+from .net import http_client
+import psutil
 
 CANDIDATE_PORTS = (1234, 1235, 8080, 8000)
 MODEL_EXTS = (".gguf", ".safetensors", ".bin")
 
 def _probe(base: str, timeout: float = 2.0) -> dict[str, Any]:
     try:
-        with httpx.Client(timeout=timeout) as c:
+        with http_client(timeout=timeout) as c:
             r = c.get(f"{base}/v1/models"); r.raise_for_status()
             data = r.json().get("data", [])
             return {"reachable": True, "base_url": f"{base}/v1",

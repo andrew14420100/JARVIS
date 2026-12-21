@@ -9,6 +9,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable
 import httpx
+from .net import http_client
 
 @dataclass(frozen=True)
 class CatalogModel:
@@ -21,6 +22,7 @@ class CatalogModel:
     def as_dict(self): return {**self.__dict__, "url": self.url}
 
 CATALOG: list[CatalogModel] = [
+ CatalogModel("qwen25-05b-emergency","Qwen2.5 0.5B Instruct Q4_K_M (emergenza server)","emergenza CPU server remoto, indipendente dal PC","Qwen/Qwen2.5-0.5B-Instruct-GGUF","qwen2.5-0.5b-instruct-q4_k_m.gguf",491400032,"74a4da8c9fdbcd15bd1f6d01d621410d31c6fc00986f5eb687824e7b93d7a9db","Apache-2.0",32768,0.8),
  CatalogModel("qwen3-4b","Qwen3 4B Q4_K_M","fast/conversazione rapida","Qwen/Qwen3-4B-GGUF","Qwen3-4B-Q4_K_M.gguf",2497280256,"7485fe6f11af29433bc51cab58009521f205840f5b4ae3a32fa7f92e8534fdf5","Apache-2.0",40960,3.2),
  CatalogModel("qwen3-8b","Qwen3 8B Q4_K_M","conversazione/ragionamento","Qwen/Qwen3-8B-GGUF","Qwen3-8B-Q4_K_M.gguf",5027783488,"d98cdcbd03e17ce47681435b5150e34c1417f50b5c0019dd560e4882c5745785","Apache-2.0",40960,6.0),
  CatalogModel("ministral-8b","Ministral 8B Instruct Q4_K_M","conversazione IT/multilingue","bartowski/Ministral-8B-Instruct-2410-GGUF","Ministral-8B-Instruct-2410-Q4_K_M.gguf",4911500096,"bbe8d91c196491b1802b20aba121d2ef38945a8e6c6c6a8710bfd2ef393fe73f","Mistral Research License (verificare uso)",131072,5.8),
@@ -68,8 +70,12 @@ class ModelManager:
         if free < size + 512*1024*1024:
             raise RuntimeError(f"Spazio insufficiente: servono {size/1e9:.1f} GB, liberi {free/1e9:.1f} GB.")
         start = part.stat().st_size if part.exists() else 0
+        if start == size and self.sha256_file(part) == sha:
+            part.rename(dest); return dest
+        if start > size:
+            part.unlink(); start = 0
         headers = {"Range": f"bytes={start}-"} if start else {}
-        with httpx.Client(timeout=httpx.Timeout(60, read=120), follow_redirects=True) as c:
+        with http_client(timeout=httpx.Timeout(60, read=120), follow_redirects=True) as c:
             with c.stream("GET", url, headers=headers) as r:
                 if start and r.status_code == 200:  # server ignora Range: ricomincia
                     start = 0
@@ -117,7 +123,7 @@ class ModelManager:
         out = []
         for m in CATALOG:
             try:
-                with httpx.Client(timeout=15) as c:
+                with http_client(timeout=15) as c:
                     r = c.get(f"https://huggingface.co/api/models/{m.repo}/tree/main")
                     r.raise_for_status()
                     entry = next((x for x in r.json() if x.get("path") == m.file), None)

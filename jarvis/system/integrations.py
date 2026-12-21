@@ -4,6 +4,7 @@ import platform, shutil, subprocess
 from pathlib import Path
 from typing import Any
 import httpx
+from .net import http_client
 
 class Integrations:
     def __init__(self, memory, security):
@@ -53,7 +54,7 @@ class Integrations:
     def github_repo(self, owner: str, repo: str) -> dict:
         if not self._enabled("github"): return {"ok": False, "error": "Integrazione GitHub disattivata, signore."}
         try:
-            with httpx.Client(timeout=10) as c:
+            with http_client(timeout=10) as c:
                 r = c.get(f"https://api.github.com/repos/{owner}/{repo}",
                           headers={"Accept":"application/vnd.github+json","User-Agent":"JARVIS-local"})
                 r.raise_for_status(); d = r.json()

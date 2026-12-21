@@ -8,6 +8,7 @@ import hashlib, json, platform, re, shutil, subprocess
 from pathlib import Path
 from typing import Any
 import httpx
+from .net import http_client
 
 REPO = "andrew14420100/JARVIS"
 
@@ -20,7 +21,7 @@ class Updater:
         self.dir = Path(download_dir); self.dir.mkdir(parents=True, exist_ok=True)
     def check(self) -> dict[str, Any]:
         try:
-            with httpx.Client(timeout=12) as c:
+            with http_client(timeout=12) as c:
                 r = c.get(f"https://api.github.com/repos/{REPO}/releases/latest",
                           headers={"Accept":"application/vnd.github+json","User-Agent":"JARVIS-local"})
                 if r.status_code == 404:
@@ -48,7 +49,7 @@ class Updater:
             return {"ok": False, "error": "Download aggiornamento richiede la sua conferma, signore.",
                     "needs_confirmation": True}
         try:
-            with httpx.Client(timeout=60, follow_redirects=True) as c:
+            with http_client(timeout=60, follow_redirects=True) as c:
                 manifest = c.get(manifest_url); manifest.raise_for_status()
                 expected = (manifest.json().get("sha256") or "").lower()
                 if not re.fullmatch(r"[0-9a-f]{64}", expected):
