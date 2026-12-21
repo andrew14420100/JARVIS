@@ -367,3 +367,12 @@ def test_learning_from_correction_changes_behavior_and_revert(tmp_path):
     assert reverted["status"] == "approvato"
     assert "[Studio]" in reverted["procedure"]
     assert store.directives(goal)["note_title_prefix"] == "[Studio] "
+
+
+def test_parse_due_invalid_time_fallback_not_crash():
+    # Collaudo avanzato scenario 1: «domani alle 25:99» non deve crashare
+    for goal in ("crea una attività domani alle 25:99 per prova",
+                 "crea un evento domani alle 9:75 per prova",
+                 "crea una attività oggi alle 99:99 per prova"):
+        plan = deterministic_plan(goal, "personal-assistant")
+        assert plan, goal

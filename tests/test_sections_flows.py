@@ -128,7 +128,17 @@ def test_documents_upload_extract_search():
     assert "3 righe" in csv_doc["preview"] and "voce" in csv_doc["preview"]
     pdf = flows.upload_document("doc.pdf", content_base64=base64.b64encode(
         b"%PDF-1.4 fake").decode())
-    assert "non-estratto" in pdf["extraction"] or "estratto" in pdf["extraction"]
+    # PDF corrotto: mai spacciato per estratto, con o senza pypdf installato
+    assert pdf["extraction"].startswith("non-estratto")
+    pypdf = pytest.importorskip("pypdf")
+    import io as _io
+    writer = pypdf.PdfWriter()
+    writer.add_blank_page(200, 200)
+    buf = _io.BytesIO()
+    writer.write(buf)
+    real = flows.upload_document("vero.pdf", content_base64=base64.b64encode(
+        buf.getvalue()).decode())
+    assert real["extraction"].startswith("estratto")
     hits = flows.search_documents("segreto alfa")
     assert hits and hits[0]["filename"] == "appunti.md" and "alfa" in hits[0]["snippet"]
     assert flows.get_document(doc["document_id"])["sha256"] == doc["sha256"]

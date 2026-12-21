@@ -149,6 +149,8 @@ def _parse_due(text: str, now: float) -> float | None:
         return now + delta
     hm = re.search(r"alle\s+(\d{1,2})[:.](\d{2})", low)
     hour, minute = (int(hm.group(1)), int(hm.group(2))) if hm else (9, 0)
+    if not (0 <= hour <= 23 and 0 <= minute <= 59):
+        hour, minute = 9, 0  # ora invalida detta dall'utente: fallback dichiarato
     if "domani" in low:
         return _tomorrow_at(hour, minute, now)
     if "oggi" in low and hm:

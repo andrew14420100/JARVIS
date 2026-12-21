@@ -463,7 +463,7 @@ class SectionFlows:
                 except ImportError:
                     continue
                 except Exception as exc:
-                    return "", f"errore-estrazione-pdf: {exc}"
+                    return "", f"non-estratto: errore estrazione PDF: {exc}"
             return "", ("non-estratto: libreria PDF assente "
                         "(installare pypdf per l'estrazione)")
         return "", f"non-estratto: formato {ext or 'sconosciuto'} non supportato"
