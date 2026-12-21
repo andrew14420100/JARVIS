@@ -273,6 +273,10 @@ def backup_restore(name: str, confirmation_token: str = ""):
     return core.backups.restore(name)
 @router.get("/telephony/status")
 def telephony_status(): return core.telephony.status()
+@router.get("/telephony/setup")
+def telephony_setup(): return core.telephony.setup_status()
+@router.post("/telephony/sip-test")
+def telephony_sip_test(): return core.telephony.sip_options_ping()
 @router.post("/telephony/outbound")
 def telephony_outbound(number: str, authorized: bool = False):
     return core.telephony.outbound_call(number, authorized)

@@ -68,3 +68,35 @@ di Andrea presso il provider scelto.
 - Unit test: `tests/test_system_telephony.py` (frame AudioSocket,
   allowlist/PIN, outbound off, budget, barge-in, trascrizione thread).
 - Stato: `GET /api/system/telephony/status`.
+
+## Preset Ehiweb VivaVox Numero Pro (scelta Andrea, 2 €/mese)
+
+Parametri pubblici verificati: server/proxy/registrar/dominio
+`sip.vivavox.it`, UDP 5060, STUN `stun.sip.vivavox.it` UDP 3478,
+username SIP = numero telefonico, codec preferenziale G729.A (supportati
+anche G.711 alaw/ulaw per STT/TTS), fino a 3 chiamate contemporanee,
+numero geografico con prefisso della località, senza soglie minime,
+adatto alla sola ricezione. TLS/SRTP non dichiarati: trasporto UDP.
+
+### Guida attivazione passo passo
+
+1. Andrea attiva **Ehiweb VivaVox Numero Pro** dal sito Ehiweb (2 €/mese),
+   scegliendo il prefisso della sua località. Pagamento e documenti suoi.
+2. Recupera credenziali SIP da **area riservata Ehiweb / email di attivazione**:
+   numero assegnato, username (= numero), password SIP.
+3. Sul server cloud, in `.env` (mai in chat/repo/log):
+   `JARVIS_PHONE_NUMBER=+39...`, `SIP_USERNAME=<numero>`,
+   `SIP_PASSWORD=<password>`, `SIP_SERVER=sip.vivavox.it`,
+   `JARVIS_PHONE_ALLOWLIST=+39<mobile Andrea>`,
+   `JARVIS_PHONE_PIN_SHA256=<hash PIN>`, `JARVIS_PHONE_OUTBOUND=0`.
+4. Genera `pjsip.conf` da `deploy/asterisk/pjsip-ehiweb.conf.template`
+   con IP pubblico e rete locale del server (NAT/RTP).
+5. `docker compose --profile telephony up -d`; firewall UDP 5060 + RTP
+   10000-10100, fail2ban attivo.
+6. Test registrazione: `POST /api/system/telephony/sip-test` (OPTIONS SIP)
+   e stato trunk in UI sezione Telefonia Ehiweb / `GET /telephony/setup`
+   (password mai esposta, solo "configurata/mancante").
+7. Test chiamata entrante dal mobile di Andrea: risposta JARVIS, PIN DTMF
+   se impostato, barge-in, trascrizione nel thread condiviso.
+8. Outbound resta disabilitato; abilitabile solo con autorizzazione
+   esplicita + tetto spesa (`JARVIS_PHONE_BUDGET_EUR_DAY`).

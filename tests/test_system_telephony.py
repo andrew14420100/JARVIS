@@ -69,3 +69,37 @@ def test_barge_in_e_trascrizione_thread():
     loud = struct.pack("<160h", *([4000] * 160))
     assert tel.note_audio_while_speaking(session, loud) is True
     assert session.barge_ins == 1 and session.speaking is False
+
+
+def test_preset_ehiweb_e_password_mai_esposta(monkeypatch):
+    monkeypatch.setenv("JARVIS_PHONE_NUMBER", "+3906123456")
+    monkeypatch.setenv("SIP_USERNAME", "06123456")
+    monkeypatch.setenv("SIP_PASSWORD", "segreto-di-prova")
+    tel = TelephonyEngine()
+    setup = tel.setup_status()
+    assert setup["preset"]["sip_server"] == "sip.vivavox.it"
+    assert setup["preset"]["stun_server"] == "stun.sip.vivavox.it"
+    assert setup["fields"]["sip_password_configured"] is True
+    assert "segreto-di-prova" not in str(setup)
+    assert setup["ready_for_registration_test"] is True
+
+
+def test_sip_options_ping_server_locale():
+    import socket as _socket
+    import threading as _threading
+    srv = _socket.socket(_socket.AF_INET, _socket.SOCK_DGRAM)
+    srv.bind(("127.0.0.1", 0))
+    port = srv.getsockname()[1]
+
+    def reply():
+        data, addr = srv.recvfrom(4096)
+        assert data.startswith(b"OPTIONS")
+        srv.sendto(b"SIP/2.0 200 OK\r\nContent-Length: 0\r\n\r\n", addr)
+
+    _threading.Thread(target=reply, daemon=True).start()
+    out = TelephonyEngine().sip_options_ping("127.0.0.1", port, timeout=3)
+    srv.close()
+    if not out["ok"] and "permitted" in out.get("error", ""):
+        import pytest
+        pytest.skip("UDP non consentito in questo ambiente sandbox")
+    assert out["ok"] is True and "200" in out["response"]

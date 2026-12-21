@@ -1,0 +1,52 @@
+; JARVIS Telephony — preset Ehiweb VivaVox Numero Pro
+; Server/proxy/registrar/dominio: sip.vivavox.it, UDP 5060
+; STUN: stun.sip.vivavox.it UDP 3478. Username SIP = numero telefonico.
+; TLS/SRTP non dichiarati da Ehiweb: trasporto UDP dichiarato.
+; Copiare in pjsip.conf sostituendo ${...} da .env server. Mai password nel repo.
+[transport-udp]
+type=transport
+protocol=udp
+bind=0.0.0.0:5060
+external_media_address=${PUBLIC_IP}
+external_signaling_address=${PUBLIC_IP}
+local_net=${LOCAL_NET}
+
+[ehiweb-auth]
+type=auth
+auth_type=userpass
+username=${SIP_USERNAME}
+password=${SIP_PASSWORD}
+
+[ehiweb-aor]
+type=aor
+contact=sip:sip.vivavox.it
+qualify_frequency=60
+
+[ehiweb-endpoint]
+type=endpoint
+context=jarvis-inbound
+disallow=all
+; G729 preferenziale Ehiweb; alaw/ulaw per STT/TTS JARVIS (negoziazione sicura)
+allow=g729,alaw,ulaw
+outbound_auth=ehiweb-auth
+aors=ehiweb-aor
+from_user=${SIP_USERNAME}
+from_domain=sip.vivavox.it
+direct_media=no
+rtp_symmetric=yes
+force_rport=yes
+rewrite_contact=yes
+
+[ehiweb-registration]
+type=registration
+outbound_auth=ehiweb-auth
+server_uri=sip:sip.vivavox.it
+client_uri=sip:${SIP_USERNAME}@sip.vivavox.it
+retry_interval=60
+max_retries=10
+expiration=3600
+
+[ehiweb-identify]
+type=identify
+endpoint=ehiweb-endpoint
+match=sip.vivavox.it

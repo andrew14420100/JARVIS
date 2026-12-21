@@ -34,6 +34,7 @@ progress{width:100%}@media(max-width:980px){.hud{grid-template-columns:1fr}.pane
   <div class="row"><span class="big" id="links">–</span><span class="small">collegamenti<br>reali</span></div>
   <h2>Sistema</h2><div id="monitor" class="small">Misurazione…</div>
   <h2>Cloud 24/7</h2><div id="cloud" class="small">Verifica provider…</div>
+  <h2>Telefonia Ehiweb</h2><div id="telephony" class="small">Verifica trunk…</div>
   <h2>Agenti</h2><div id="agents" class="small"></div>
   <div class="row"><button id="micBtn">🎙 Microfono</button><button id="dndBtn">Non disturbare</button></div>
   <p class="small" id="micState">Indicatore microfono: in attesa.</p>
@@ -70,6 +71,11 @@ async function refresh(){
   $('neurons').textContent=s.memory.graph_nodes;$('links').textContent=s.memory.graph_edges;
   $('cloud').innerHTML=s.cloud.providers.map(p=>`${p.configured?'●':'○'} ${p.name}<br><span>${p.free_note}</span>`).join('<hr>')+
    `<br>Modelli locali: ${s.models_installed.join(', ')||'nessuno (acceleratore opzionale)'}`;
+  try{const tel=await api('/api/system/telephony/setup');
+   $('telephony').innerHTML=`${tel.preset.provider}<br>Server ${tel.fields.sip_server} · numero ${tel.fields.number||'da attivare'}<br>`+
+   `Password SIP: ${tel.fields.sip_password_configured?'configurata sul server':'mancante (solo .env server)'}<br>`+
+   `Outbound: ${tel.outbound_enabled?'abilitato con tetto':'disabilitato'} · budget ${tel.budget_eur_day} €/giorno`;
+  }catch(e){$('telephony').textContent='Telefonia non configurata.'}
   $('agents').innerHTML=s.agents.map(a=>`● ${a.name} — ${a.state}`).join('<br>');
   const m=await api('/api/system/monitor');
   $('monitor').innerHTML=`CPU ${m.cpu.percent}% · RAM ${m.ram.percent}% (${m.ram.used_gb}/${m.ram.total_gb} GB)`+

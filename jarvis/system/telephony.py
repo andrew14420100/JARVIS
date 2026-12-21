@@ -24,6 +24,23 @@ import uuid
 from dataclasses import dataclass, field
 from typing import Callable
 
+EHIWEB_PRESET = {
+    "provider": "Ehiweb VivaVox Numero Pro",
+    "price_note": "2 EUR/mese (scelta Andrea, verificare condizioni attuali)",
+    "sip_server": "sip.vivavox.it",
+    "sip_port": 5060,
+    "transport": "UDP",
+    "stun_server": "stun.sip.vivavox.it",
+    "stun_port": 3478,
+    "username_rule": "username SIP = numero telefonico",
+    "codecs_preferred": ["g729", "alaw", "ulaw"],
+    "codecs_for_stt_tts": ["alaw", "ulaw"],
+    "max_concurrent_calls": 3,
+    "number_type": "geografico, prefisso della localita",
+    "inbound_only_recommended": True,
+    "tls_srtp": "non dichiarati da Ehiweb nei parametri pubblici: UDP, dichiararlo",
+}
+
 # AudioSocket (Asterisk): frame = tipo(1B) + lunghezza(2B BE) + payload.
 # 0x00 hangup, 0x01 UUID chiamata (16B), 0x03 DTMF (1B ASCII), 0x10 audio slin16.
 AS_HANGUP, AS_UUID, AS_DTMF, AS_AUDIO = 0x00, 0x01, 0x03, 0x10
@@ -230,6 +247,50 @@ class TelephonyEngine:
                 conn.sendall(encode_frame(AS_AUDIO, self.synthesize(reply)))
             finally:
                 session.speaking = False
+
+    def setup_status(self) -> dict:
+        """Stato configurazione Ehiweb senza mai esporre la password SIP."""
+        number = os.environ.get("JARVIS_PHONE_NUMBER", "")
+        username = os.environ.get("SIP_USERNAME", "") or number
+        return {
+            "preset": EHIWEB_PRESET,
+            "fields": {
+                "number": number or None,
+                "sip_username": username or None,
+                "sip_password_configured": bool(os.environ.get("SIP_PASSWORD")),
+                "sip_server": os.environ.get("SIP_SERVER", EHIWEB_PRESET["sip_server"]),
+            },
+            "ready_for_registration_test": bool(number and username
+                                                and os.environ.get("SIP_PASSWORD")),
+            "secret_rule": "Password SIP solo in .env/secret store del server: mai chat, repo o log.",
+            "outbound_enabled": self.outbound_enabled,
+            "allowlist_count": len(self.allowlist),
+            "pin_required": bool(self.pin_hash),
+            "budget_eur_day": self.budget_eur_day,
+        }
+
+    def sip_options_ping(self, server: str | None = None, port: int = 5060,
+                         timeout: float = 5.0) -> dict:
+        """Test registrazione leggero: SIP OPTIONS UDP verso il registrar Ehiweb."""
+        host = server or os.environ.get("SIP_SERVER", EHIWEB_PRESET["sip_server"])
+        call_id = uuid.uuid4().hex
+        request = (
+            f"OPTIONS sip:{host} SIP/2.0\r\n"
+            f"Via: SIP/2.0/UDP 127.0.0.1:5060;branch=z9hG4bK{call_id[:8]}\r\n"
+            f"From: <sip:jarvis@{host}>;tag={call_id[:8]}\r\n"
+            f"To: <sip:{host}>\r\nCall-ID: {call_id}\r\nCSeq: 1 OPTIONS\r\n"
+            "Contact: <sip:jarvis@127.0.0.1:5060>\r\nMax-Forwards: 70\r\n"
+            "Content-Length: 0\r\n\r\n").encode()
+        try:
+            with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+                sock.settimeout(timeout)
+                sock.sendto(request, (host, port))
+                data, _ = sock.recvfrom(4096)
+            first = data.decode(errors="replace").splitlines()[0] if data else ""
+            return {"ok": first.startswith("SIP/2.0"), "server": host, "port": port,
+                    "response": first}
+        except OSError as exc:
+            return {"ok": False, "server": host, "port": port, "error": str(exc)}
 
     def status(self) -> dict:
         return {
