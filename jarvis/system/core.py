@@ -24,6 +24,7 @@ from .security import SecurityEngine
 from .updater import Updater
 from .vision import VisionEngine
 from .voice import voice_capabilities
+from .workspace import Workspace
 from . import windows as win
 
 VERSION = "1.0.0"
@@ -62,6 +63,7 @@ class JarvisCore:
         self.backups = BackupManager(db_path)
         self.ops = OpsMonitor(db_path, self.backups, time.time())
         self.telephony = TelephonyEngine(core=self)
+        self.workspace = Workspace(db_path, self.memory, self.security)
         self.state = "idle"; self.mic_enabled = True; self.started_at = time.time()
         self.events.publish("core.started", {"version": VERSION}, "core")
     # stato

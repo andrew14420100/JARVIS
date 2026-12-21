@@ -1,18 +1,19 @@
 """Monitoraggio credito AWS (100 $) per JARVIS temporaneo su EC2.
 
-Stima prudente e dichiarata: istanza 2 vCPU / 4 GB (classe t3.medium),
-disco EBS 30 GB, IPv4 pubblico. Il dato reale va letto da AWS Billing /
-Budgets di Andrea. A soglia critica: fermo protettivo dei container,
-dati intatti, nessun servizio a pagamento attivato.
+Istanza reale dichiarata da Andrea: c7i-flex.large (2 vCPU / 4 GiB).
+Prezzo on-demand Linux eu-north-1 ~0,0908 $/h = ~66,3 $/mese (730h),
++ EBS gp3 30 GB ~2,4 + IPv4 pubblico ~3,7 + egress ~1 => ~73,5 $/mese.
+Credito 100 $ => circa 41 giorni H24. Dato reale da AWS Billing/Budgets.
+A soglia critica: fermo protettivo EC2 (shutdown istanza via IMDSv2 +
+docker stop), dati EBS intatti, nessun servizio a pagamento attivato.
 """
 from __future__ import annotations
 import os, subprocess, time
 
 THRESHOLDS_USD = [10, 25, 50, 75, 90, 95]
-# Stima mensile prudente (regione EU, es. eu-north-1 Stoccolma; tipo esatto
-# e regione da confermare in console): t3.medium ~30.4 + EBS gp3 30GB ~2.4
-# + IPv4 pubblico ~3.7 + egress contenuto ~1 => ~37.5 $/mese.
-ESTIMATED_MONTHLY_USD = 37.5
+# c7i-flex.large eu-north-1 0.0908$/h*730=66.3 + EBS 2.4 + IPv4 3.7 + egress 1 = ~73.5 $/mese.
+ESTIMATED_MONTHLY_USD = 73.5
+INSTANCE_TYPE = "c7i-flex.large"
 
 def credit_status(*, start_ts=None, spent_usd=None, credit_usd=100.0,
                   critical_usd=95.0, now=None) -> dict:
@@ -30,8 +31,9 @@ def credit_status(*, start_ts=None, spent_usd=None, credit_usd=100.0,
             "days_of_credit_left": round(remaining / daily, 1) if daily else None,
             "thresholds_crossed_usd": [t for t in THRESHOLDS_USD if spent >= t],
             "protective_stop": spent >= critical_usd, "critical_usd": critical_usd,
-            "rule": "Solo credito gratuito: a soglia critica fermare i container, "
-                    "migrare su Oracle, mai attivare servizi a pagamento."}
+            "instance_type": INSTANCE_TYPE,
+            "rule": "Solo credito gratuito: a soglia critica fermare istanza EC2 "
+                    "(non solo Docker), migrare su Oracle, mai servizi a pagamento."}
 
 def status_from_env(now=None) -> dict:
     start = os.environ.get("JARVIS_AWS_START_TS")
@@ -53,6 +55,10 @@ if __name__ == "__main__":
     status = status_from_env()
     print(status)
     if status["protective_stop"]:
-        print("FERMO PROTETTIVO: credito stimato quasi esaurito, stop container.")
+        print("FERMO PROTETTIVO EC2: credito stimato quasi esaurito.")
         subprocess.run(["docker", "compose", "--profile", "tls",
                         "--profile", "telephony", "stop"], check=False)
+        # Stop istanza EC2: shutdown SO (InstanceInitiatedShutdownBehavior=stop
+        # di default su EBS) ferma anche il costo compute, EBS resta intatto.
+        if os.environ.get("JARVIS_AWS_EC2_STOP", "1") == "1":
+            subprocess.run(["sudo", "-n", "shutdown", "-h", "now"], check=False)

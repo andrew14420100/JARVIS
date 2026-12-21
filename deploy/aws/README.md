@@ -31,13 +31,14 @@ cron monitoraggio credito, verifica healthz finale.
 3. Token PWA: `grep JARVIS_API_TOKEN /opt/jarvis/.env`.
 
 ## Credito AWS 100 $ — costi stimati e monitoraggio
-Stima prudente ~37,5 $/mese (istanza classe t3.medium ~30,4 + EBS 30 GB
-~2,4 + IPv4 pubblico ~3,7 + egress contenuto ~1; tipo/regione esatti da
-confermare in console). Con 100 $: circa 2,5-2,7 mesi di funzionamento.
+Istanza reale: **c7i-flex.large** (2 vCPU / 4 GiB). On-demand Linux
+eu-north-1 ~0,0908 $/h = ~66,3 $/mese, + EBS 30 GB ~2,4 + IPv4 ~3,7 +
+egress ~1 => **~73,5 $/mese**. Con 100 $: circa **41 giorni** H24.
+Valutare istanza più economica o migrazione Oracle prima dell'esaurimento.
 - AWS Budgets (console Billing → Budgets): crea budget mensile con alert
   email a 10/25/50/75/90/95 $ — gli alert avvisano, non bloccano.
 - Monitor locale: `jarvis/system/aws_credit.py`, cron giornaliero,
   log `/var/log/jarvis-aws-credit.log`; a 95 $ stimati fermo protettivo
-  dei container (dati intatti) e migrazione su Oracle.
+  dell'istanza EC2 (shutdown SO, non solo Docker; dati EBS intatti) e migrazione su Oracle.
 - Attenzione alla scadenza del credito AWS: verifica data in Billing →
   Credits; migra prima che scada (bundle export/import già collaudato).

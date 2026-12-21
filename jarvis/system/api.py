@@ -306,3 +306,95 @@ def service_worker():
       "self.addEventListener('fetch',e=>{e.respondWith(fetch(e.request).catch(()=>caches.match('/api/system/ui')))});"
       "self.addEventListener('install',e=>{e.waitUntil(caches.open('jarvis-v1').then(c=>c.add('/api/system/ui')))});",
       media_type="application/javascript")
+
+# --- Workspace redesign: sezioni, organigramma, auto-learning, autonomia ---
+class ItemIn(BaseModel):
+    title: str; body: str = ""; status: str = "aperto"; project: str = ""
+    due: float | None = None; amount: float | None = None; kind: str = ""; meta: dict = {}
+class ItemPatch(BaseModel):
+    title: str | None = None; body: str | None = None; status: str | None = None
+    project: str | None = None; due: float | None = None; amount: float | None = None
+class OrgAgentIn(BaseModel):
+    slug: str; name: str; role: str = ""; objectives: str = ""; instructions: str = ""
+    tools: list = []; legacy_key: str = "planning"
+class AssignIn(BaseModel): goal: str; project: str = ""; run: bool = False
+class LearningIn(BaseModel): title: str; procedure: str; source: str = ""
+class LearningActionIn(BaseModel): action: str; procedure: str = ""
+
+@router.get("/workspace/overview")
+def ws_overview(): return core.workspace.overview()
+@router.get("/workspace/sections")
+def ws_sections(): return {"sections": core.workspace.sections()}
+@router.get("/workspace/search")
+def ws_search(q: str): return core.workspace.search(q)
+@router.get("/workspace/sections/{section}/items")
+def ws_items(section: str, limit: int = 100):
+    try: return {"section": section, "items": core.workspace.list_items(section, limit)}
+    except ValueError as e: raise HTTPException(404, str(e))
+@router.post("/workspace/sections/{section}/items")
+def ws_item_create(section: str, body: ItemIn):
+    try: return core.workspace.create_item(section, **body.model_dump())
+    except ValueError as e: raise HTTPException(400, str(e))
+@router.patch("/workspace/items/{iid}")
+def ws_item_patch(iid: int, body: ItemPatch):
+    out = core.workspace.update_item(iid, **body.model_dump())
+    if not out: raise HTTPException(404, "Record inesistente.")
+    return out
+@router.delete("/workspace/items/{iid}")
+def ws_item_delete(iid: int, confirmation_token: str = ""):
+    ok, why = core.security.authorize("delete_workspace_item", Permission.DESTRUCTIVE, confirmation_token)
+    if not ok: return {"ok": False, "error": why, "needs_confirmation": True}
+    return {"ok": core.workspace.delete_item(iid)}
+@router.get("/workspace/agents")
+def ws_agents(): return {"agents": core.workspace.agents(), "director": "JARVIS"}
+@router.post("/workspace/agents")
+def ws_agent_upsert(body: OrgAgentIn):
+    try: return core.workspace.upsert_agent(**body.model_dump())
+    except ValueError as e: raise HTTPException(400, str(e))
+@router.post("/workspace/agents/{slug}/state")
+def ws_agent_state(slug: str, state: str):
+    try: out = core.workspace.set_agent_state(slug, state)
+    except ValueError as e: raise HTTPException(400, str(e))
+    if not out: raise HTTPException(404, "Agente inesistente.")
+    return out
+@router.delete("/workspace/agents/{slug}")
+def ws_agent_delete(slug: str, confirmation_token: str = ""):
+    ok, why = core.security.authorize("delete_agent", Permission.DESTRUCTIVE, confirmation_token)
+    if not ok: return {"ok": False, "error": why, "needs_confirmation": True}
+    return {"ok": core.workspace.delete_agent(slug)}
+@router.get("/workspace/agents/{slug}/history")
+def ws_agent_history(slug: str): return {"history": core.workspace.agent_history(slug)}
+@router.post("/workspace/agents/{slug}/assign")
+def ws_agent_assign(slug: str, body: AssignIn):
+    try: out = core.workspace.assign_task(slug, body.goal, body.project)
+    except ValueError as e: raise HTTPException(400, str(e))
+    if body.run:
+        core.workspace.set_agent_state(slug, "working")
+        res = core.agents.submit(out["agent"]["legacy_key"], body.goal, wait=True)
+        ok = bool(res.get("ok") and (res.get("task") or {}).get("status") == "completed")
+        core.workspace.agent_event(slug, "result" if ok else "error", body.goal,
+                                   json.dumps(res, ensure_ascii=False)[:4000])
+        core.workspace.update_item(out["task"]["id"], status="completata" if ok else "errore")
+        core.workspace.set_agent_state(slug, "ready" if ok else "error")
+        out["run"] = res
+    return out
+@router.get("/workspace/learnings")
+def ws_learnings(): return {"learnings": core.workspace.learnings()}
+@router.post("/workspace/learnings")
+def ws_learning_add(body: LearningIn):
+    try: return core.workspace.add_learning(**body.model_dump())
+    except ValueError as e: raise HTTPException(400, str(e))
+@router.post("/workspace/learnings/{lid}/action")
+def ws_learning_action(lid: int, body: LearningActionIn):
+    try: out = core.workspace.learning_action(lid, body.action, body.procedure)
+    except ValueError as e: raise HTTPException(400, str(e))
+    if not out: raise HTTPException(404, "Apprendimento inesistente.")
+    return out
+@router.get("/workspace/autonomy")
+def ws_autonomy_get(): return {"level": core.workspace.autonomy()}
+@router.post("/workspace/autonomy")
+def ws_autonomy_set(level: str):
+    try: return {"level": core.workspace.set_autonomy(level)}
+    except ValueError as e: raise HTTPException(400, str(e))
+@router.get("/workspace/integrations")
+def ws_integrations(): return {"integrations": core.workspace.integrations()}
