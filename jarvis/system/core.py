@@ -1,0 +1,228 @@
+"""JARVIS Core: coordinamento di tutti i sottosistemi, personalità Lei/signore."""
+from __future__ import annotations
+import re, time
+from typing import Any, Iterator
+from .actions import ActionEngine
+from .auth import AuthStore
+from .cloud import ProviderRouter, QuotaTracker
+from .conversation import ConversationEngine, estimate_tokens
+from .notifications import Notifications
+from .queue import CloudWorker, TaskQueue
+from .agents import AgentSystem
+from .events import EventBus
+from .integrations import Integrations
+from .memory_engine import MemoryEngine
+from .monitor import spoken_summary, system_snapshot
+from .proactive import ProactiveEngine
+from .inference import InferenceEngine, hardware
+from .models import ModelManager
+from .router import NeuralRouter
+from .security import SecurityEngine
+from .updater import Updater
+from .vision import VisionEngine
+from .voice import voice_capabilities
+from . import windows as win
+
+VERSION = "1.0.0"
+
+class JarvisCore:
+    def __init__(self, db_path: str = "data/jarvis_system.sqlite3",
+                 audit_path: str = "data/audit_log.jsonl", models_dir: str = "data/models",
+                 conversation: ConversationEngine | None = None):
+        self.events = EventBus()
+        self.security = SecurityEngine(audit_path)
+        self.memory = MemoryEngine(db_path)
+        self.memory.seed_real_projects()
+        self.models = ModelManager(models_dir, self.security)
+        self.inference = InferenceEngine(self.models, self.security)
+        self.router = NeuralRouter(self.models, self.inference, self.security)
+        self.actions = ActionEngine(self.security)
+        self.providers = ProviderRouter(self.router, QuotaTracker(db_path))
+        self.agents = AgentSystem(self.router, self.memory, self.security, self.events,
+                                  lambda: system_snapshot(top_processes=3),
+                                  chat_fn=self.providers.chat)
+        self.vision = VisionEngine(self.security, self.router)
+        self.proactive = ProactiveEngine(self.memory, self.events, lambda: system_snapshot(top_processes=0))
+        self.integrations = Integrations(self.memory, self.security)
+        self.updater = Updater(VERSION, self.security)
+        # Conversazione persistente (thread/riassunti/cache/budget) sullo stesso DB.
+        self.conversation = conversation or ConversationEngine(db_path, self.memory)
+        self.auth = AuthStore(db_path)
+        self.queue = TaskQueue(db_path)
+        self.notifications = Notifications(self.proactive)
+        self.worker = CloudWorker(self)
+        self.state = "idle"; self.mic_enabled = True; self.started_at = time.time()
+        self.events.publish("core.started", {"version": VERSION}, "core")
+    # stato
+    def status(self) -> dict[str, Any]:
+        return {"version": VERSION, "state": self.state, "mic_enabled": self.mic_enabled,
+                "uptime_seconds": round(time.time()-self.started_at),
+                "automations_enabled": self.security.automations_enabled,
+                "do_not_disturb": self.proactive.dnd,
+                "inference": self.inference.status(),
+                "models_installed": self.router.available_models(),
+                "hardware": hardware(),
+                "memory": self.memory.stats(), "agents": self.agents.catalog(),
+                "voice": voice_capabilities(), "vision": self.vision.status(),
+                "windows": {"autostart": win.autostart_status(), "tray": win.tray_status()},
+                "integrations": self.integrations.status(),
+                "cloud": self.providers.status(), "notifications": self.notifications.status(),
+                "devices": self.auth.devices(), "queue": self.queue.list(10),
+                "conversation": self.conversation.status()}
+    def set_state(self, state: str) -> str:
+        self.state = state; self.events.publish("core.state", {"state": state}, "core"); return state
+    # conversazione
+    def _finish_turn(self, thread_id: str, text: str, reply: str, base: dict,
+                     provider: str = "", model: str = "") -> dict:
+        """Salva la risposta nel thread e completa la risposta con thread/budget."""
+        self.conversation.add_message(thread_id, "assistant", reply,
+                                      provider=provider, model=model)
+        base.setdefault("ok", True)
+        base.setdefault("content", reply)
+        base["thread_id"] = thread_id
+        base.setdefault("cached", False)
+        base.setdefault("context_stats", {"messages_used": 0, "summary_used": False,
+                                          "memories_used": 0, "tokens_est": 0})
+        base["budget"] = self.conversation.budget_status()
+        return base
+
+    def chat(self, text: str, history: list[dict] | None = None,
+             thread_id: str | None = None, project: str | None = None) -> dict:
+        """Conversazione continua persistente.
+
+        Retrocompatibile: `chat(text)` e `chat(text, history)` funzionano come
+        prima; con `thread_id`/`project` il filo riprende da DB (anche da altro
+        dispositivo/giorno) con contesto compresso entro budget, mai tutto lo
+        storico. Restituisce sempre thread_id, context_stats e budget.
+        """
+        text = (text or "").strip()
+        if not text:
+            return {"ok": False, "error": "Messaggio vuoto, signore.", "thread_id": thread_id}
+        scan = self.security.scan_untrusted(text)
+        conv = self.conversation
+        thread = conv.ensure_thread(thread_id, title_hint=text, project=project)
+        tid, project = thread["id"], project or thread.get("project")
+        imported = conv.seed_history(tid, history)
+        conv.add_message(tid, "user", text)
+        self.set_state("thinking")
+        try:
+            low = text.lower()
+            # Comandi di sistema con dati reali, senza modello (come prima).
+            if re.search(r"(come sta il computer|stato del (computer|pc|sistema)|cpu|ram|memoria del pc)", low):
+                snap = system_snapshot(); reply = spoken_summary(snap)
+                if snap["ram"]["percent"] >= 85:
+                    reply += " Desidera che analizzi i processi responsabili?"
+                self.memory.add(f"Andrea: {text}\nJARVIS: {reply}", "conversation")
+                return self._finish_turn(tid, text, reply,
+                    {"source": "system-monitor-reale", "snapshot": snap,
+                     "injection_scan": scan}, provider="system-monitor")
+            if low.startswith("ricorda che") or low.startswith("ricordati che"):
+                saved = self.memory.add(text, "long_term", title="Preferenza dichiarata")
+                return self._finish_turn(tid, text,
+                    "Memorizzato, signore. Lo ricorderò anche dopo il riavvio.",
+                    {"source": "memory", "memory": saved, "injection_scan": scan},
+                    provider="memory")
+            from .router import PERSONA, classify
+            # Modello piccolo per compiti semplici: classify -> task "fast"
+            # per saluti/domande brevi, compiti pieni per il resto.
+            task, _ = classify(text)
+            # Cache risposte fattuali brevi (euristica dichiarata in conversation.py).
+            hit = conv.cache_get(text, tid, project)
+            if hit:
+                conv.record_usage(cached=True)
+                return self._finish_turn(tid, text, hit["content"],
+                    {"source": "cache", "cached": True, "task": task,
+                     "provider": hit["provider"], "model": hit["model"],
+                     "memories_used": 0, "injection_scan": scan,
+                     "context_stats": {"messages_used": 0, "summary_used": False,
+                                       "memories_used": 0, "tokens_est": 0,
+                                       "history_imported": imported, "cache_hit": True}},
+                    provider="cache", model=hit["model"])
+            # Budget giornaliero esaurito: degrado elegante locale, filo salvato.
+            budget = conv.budget_status()
+            if budget["exhausted"]:
+                reply = conv.degraded_reply(tid, text, reason="budget")
+                conv.record_usage(degraded=True)
+                return self._finish_turn(tid, text, reply,
+                    {"source": "locale-degradato", "degraded": True, "task": task,
+                     "memories_used": 0, "injection_scan": scan,
+                     "context_stats": {"messages_used": 0, "summary_used": bool(thread.get("summary")),
+                                       "memories_used": 0, "tokens_est": 0,
+                                       "history_imported": imported}},
+                    provider="locale-degradato")
+            # Compressione incrementale + contesto economico entro budget token.
+            conv.maybe_summarize(tid)
+            messages, stats = conv.build_context(tid, text, persona=PERSONA, project=project)
+            stats["history_imported"] = imported
+            out = self.providers.chat(messages, text, task)
+            conv.record_usage(stats["tokens_est"] + estimate_tokens(out.get("content", "")))
+            if out.get("ok"):
+                reply = out.get("content", "")
+                self.memory.add(f"Andrea: {text}\nJARVIS: {reply}", "conversation")
+                conv.cache_put(text, reply, tid, project,
+                               provider=out.get("provider", ""), model=out.get("model", ""))
+                out.setdefault("source", "cloud")
+                out.update({"task": task, "memories_used": stats["memories_used"],
+                            "context_stats": stats, "injection_scan": scan})
+                return self._finish_turn(tid, text, reply, out,
+                                         provider=out.get("provider", ""),
+                                         model=out.get("model", ""))
+            # Provider irraggiungibile/quota: risposta locale onesta, thread intatto.
+            reply = conv.degraded_reply(tid, text, reason="provider")
+            return self._finish_turn(tid, text, reply,
+                {"source": "locale-degradato", "degraded": True, "task": task,
+                 "provider_error": out.get("error"), "fallback_errors": out.get("fallback_errors"),
+                 "memories_used": stats["memories_used"], "context_stats": stats,
+                 "injection_scan": scan},
+                provider="locale-degradato")
+        finally:
+            self.set_state("idle")
+
+    def chat_stream(self, text: str, history: list[dict] | None = None,
+                    thread_id: str | None = None,
+                    project: str | None = None) -> Iterator[dict]:
+        """Streaming sul router locale (source dichiarata), salvato nel thread.
+
+        Usa lo stesso contesto compresso di `chat`; il primo chunk dichiara
+        thread_id/context_stats/budget, l'ultimo chunk del router resta suo.
+        """
+        text = (text or "").strip()
+        conv = self.conversation
+        thread = conv.ensure_thread(thread_id, title_hint=text, project=project)
+        tid, project = thread["id"], project or thread.get("project")
+        imported = conv.seed_history(tid, history)
+        if text:
+            conv.add_message(tid, "user", text)
+        conv.maybe_summarize(tid)
+        # persona=None: il router locale aggiunge già PERSONA come system.
+        messages, stats = conv.build_context(tid, text, persona=None, project=project)
+        stats["history_imported"] = imported
+        yield {"type": "thread", "thread_id": tid, "context_stats": stats,
+               "budget": conv.budget_status(), "source": "router-locale"}
+        if not text:
+            yield {"type": "error", "error": "Messaggio vuoto, signore.", "thread_id": tid}
+            return
+        self.set_state("thinking"); collected: list[str] = []; saw_error = None
+        try:
+            for chunk in self.router.chat_stream(messages, text_for_route=text):
+                if chunk.get("type") == "delta":
+                    collected.append(chunk["content"])
+                elif chunk.get("type") == "error":
+                    saw_error = chunk.get("error")
+                    continue  # sostituito sotto dal degrado locale dichiarato
+                yield {**chunk, "thread_id": tid, "source": "router-locale"}
+            if collected:
+                reply = "".join(collected)
+                conv.add_message(tid, "assistant", reply, provider="router-locale")
+                conv.record_usage(stats["tokens_est"] + estimate_tokens(reply))
+                self.memory.add(f"Andrea: {text}\nJARVIS: {reply}", "conversation")
+            elif saw_error:
+                reply = conv.degraded_reply(tid, text, reason="provider")
+                conv.add_message(tid, "assistant", reply, provider="locale-degradato")
+                conv.record_usage(degraded=True)
+                yield {"type": "delta", "content": reply, "thread_id": tid,
+                       "source": "locale-degradato", "degraded": True,
+                       "provider_error": saw_error}
+                yield {"type": "done", "thread_id": tid, "source": "locale-degradato"}
+        finally:
+            self.set_state("idle")
