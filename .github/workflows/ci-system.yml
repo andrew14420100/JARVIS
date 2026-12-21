@@ -9,7 +9,7 @@ jobs:
         with: {python-version: "3.11"}
       - run: pip install -r requirements.txt
       - name: Test sistema + legacy
-        env: {http_proxy: "", https_proxy: "", HTTP_PROXY: "", HTTPS_PROXY: ""}
+        env: {http_proxy: "", https_proxy: ""}
         run: python -m pytest -q -p no:cacheprovider
   docker:
     runs-on: ubuntu-latest
