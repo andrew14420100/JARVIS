@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "jarvis-local-assistant"
 version = "0.1.0"
-description = "Local JARVIS-style desktop assistant powered by Qwen through LM Studio"
+description = "JARVIS Personal Intelligence System: cervello cloud 24/7 gratuito, client Windows, llama.cpp locale"
 readme = "README.md"
 requires-python = ">=3.11"
 dependencies = [
@@ -19,9 +19,15 @@ dependencies = [
 
 [project.optional-dependencies]
 dev = ["pytest>=8,<9"]
+voice = ["faster-whisper>=1.0", "openwakeword>=0.6", "sounddevice>=0.4", "numpy>=1.26"]
+tray = ["pystray>=0.19", "Pillow>=10"]
+semantic = ["sentence-transformers>=3"]
+agents = ["langgraph>=1.0", "langgraph-checkpoint-sqlite>=3"]
+windows = ["pywin32>=306; sys_platform == 'win32'"]
 
 [project.scripts]
 jarvis-cli = "jarvis.cli:main"
+jarvis = "jarvis.desktop_app:main"
 
 [tool.setuptools.packages.find]
 include = ["jarvis*"]
