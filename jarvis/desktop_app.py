@@ -10,7 +10,7 @@ from __future__ import annotations
 import argparse, os, secrets, threading, webbrowser
 import uvicorn
 from fastapi import FastAPI, Header, HTTPException, Request
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, RedirectResponse
 from jarvis.system.api import core, router as system_router
 
 def build_app() -> FastAPI:
@@ -25,6 +25,9 @@ def build_app() -> FastAPI:
                 return JSONResponse({"error": "Token API non valido."}, status_code=401)
         return await call_next(request)
     app.include_router(system_router)
+    @app.get("/", include_in_schema=False)
+    def root():
+        return RedirectResponse(url="/api/system/ui", status_code=307)
     @app.get("/healthz")
     def healthz():
         ops = core.ops.status()
