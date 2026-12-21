@@ -1,0 +1,41 @@
+name: Windows installer (.exe)
+on:
+  workflow_dispatch:
+  push:
+    tags: ["v*"]
+permissions:
+  contents: write
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: {python-version: "3.11"}
+      - run: pip install -r requirements.txt pyinstaller
+      - name: Build client PyInstaller
+        run: pyinstaller packaging/jarvis.spec --noconfirm
+      - name: Installa Inno Setup
+        run: choco install innosetup -y --no-progress
+      - name: Compila installer
+        shell: pwsh
+        run: |
+          & "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" packaging\installer.iss
+          $exe = Get-ChildItem packaging\Output\*.exe | Select-Object -First 1
+          $hash = (Get-FileHash $exe.FullName -Algorithm SHA256).Hash.ToLower()
+          @{version="1.0.0"; file=$exe.Name; sha256=$hash} | ConvertTo-Json |
+            Set-Content packaging\Output\manifest.json
+          Copy-Item $exe.FullName "packaging\Output\JARVIS-Setup.exe"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: JARVIS-Setup
+          path: |
+            packaging/Output/JARVIS-Setup.exe
+            packaging/Output/manifest.json
+      - name: Release su tag
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            packaging/Output/JARVIS-Setup.exe
+            packaging/Output/manifest.json
