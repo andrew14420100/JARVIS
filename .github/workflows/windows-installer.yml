@@ -1,6 +1,8 @@
 name: Windows installer (.exe)
 on:
   workflow_dispatch:
+  pull_request:
+    branches: [main]
   push:
     tags: ["v*"]
 permissions:
@@ -19,11 +21,15 @@ jobs:
         run: choco install innosetup -y --no-progress
       - name: Compila installer
         shell: pwsh
+        env:
+          GH_SHA: ${{ github.sha }}
+          GH_RUN_ID: ${{ github.run_id }}
         run: |
-          & "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" packaging\installer.iss
+          if ("${{ github.ref }}" -like "refs/tags/v*") { $ver = "${{ github.ref_name }}".TrimStart("v") } else { $ver = "0.1.${{ github.run_number }}" }
+          & "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" /DMyAppVersion=$ver packaging\installer.iss
           $exe = Get-ChildItem packaging\Output\*.exe | Select-Object -First 1
           $hash = (Get-FileHash $exe.FullName -Algorithm SHA256).Hash.ToLower()
-          @{version="1.0.0"; file=$exe.Name; sha256=$hash} | ConvertTo-Json |
+          @{version=$ver; file=$exe.Name; sha256=$hash; commit=$env:GH_SHA; run_id=[long]$env:GH_RUN_ID} | ConvertTo-Json |
             Set-Content packaging\Output\manifest.json
           Copy-Item $exe.FullName "packaging\Output\JARVIS-Setup.exe"
       - uses: actions/upload-artifact@v4
