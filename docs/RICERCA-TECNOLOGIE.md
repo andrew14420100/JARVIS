@@ -272,3 +272,8 @@ https://www.linkedin.com/posts/dennisavarello_145-fatture-508-ospiti-non-ne-ho-a
    sandbox, gateway mai esposto senza autenticazione, versioni fissate e
    aggiornamenti valutati: è la lezione più costosa dell'ecosistema
    OpenClaw/Hermes e va applicata dall'inizio.
+
+## Aggiornamento secondo giro
+- Hermes Agent (MIT): pattern learning loop/skills approvate/memoria FTS — adottati come pattern originali, runtime non importato (pesante).
+- OpenClaw (MIT): pattern gateway/pairing/sicurezza — solo pattern, runtime TypeScript non adottato per peso e storia CVE.
+- LiveKit Agents (Apache-2.0, modelli turn-detection licenza separata): candidato voce/SIP self-hosted futuro; ora Asterisk+AudioSocket esistente, nessun costo cloud.

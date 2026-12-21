@@ -398,3 +398,83 @@ def ws_autonomy_set(level: str):
     except ValueError as e: raise HTTPException(400, str(e))
 @router.get("/workspace/integrations")
 def ws_integrations(): return {"integrations": core.workspace.integrations()}
+
+# --- Secondo giro: agenti operativi, orchestratore, sezioni, integrazioni ---
+class ToolExecIn(BaseModel):
+    agent: str = "planning"; args: dict[str, Any] = {}; confirmation_token: str = ""
+class RunIn(BaseModel):
+    agent: str; goal: str; run_at: float | None = None; idempotency_key: str | None = None
+class GenericIn(BaseModel):
+    data: dict[str, Any] = {}
+@router.get("/tools")
+def tools_catalog(agent: str | None = None): return {"tools": core.tools.catalog(agent)}
+@router.post("/tools/{name}/execute")
+def tool_execute(name: str, body: ToolExecIn):
+    return core.tools.execute(body.agent, name, body.args, confirmation_token=body.confirmation_token)
+@router.get("/tools/audit")
+def tools_audit(limit: int = 50): return {"audit": core.tools.audit_log(limit)}
+@router.get("/orchestrator/status")
+def orch_status(): return core.orchestrator.status()
+@router.get("/orchestrator/runs")
+def orch_runs(limit: int = 50, status: str | None = None): return {"runs": core.orchestrator.list_runs(limit, status)}
+@router.post("/orchestrator/runs")
+def orch_submit(body: RunIn):
+    return core.orchestrator.submit(body.agent, body.goal, run_at=body.run_at, idempotency_key=body.idempotency_key)
+@router.get("/orchestrator/runs/{run_id}")
+def orch_get(run_id: int):
+    out = core.orchestrator.get_run(run_id)
+    if not out: raise HTTPException(404, "Run inesistente.")
+    return out
+@router.post("/orchestrator/runs/{run_id}/execute")
+def orch_execute(run_id: int, confirmation_token: str = ""):
+    return core.orchestrator.execute_run(run_id, confirmation_token=confirmation_token)
+@router.post("/orchestrator/process-due")
+def orch_process_due(): return core.process_agent_due()
+@router.get("/memory/contradictions")
+def mem_contradictions(status: str = "pending"): return {"items": core.memory.contradictions(status)}
+@router.post("/memory/contradictions/{cid}/resolve")
+def mem_resolve(cid: int, approve: bool = True): return core.memory.resolve_contradiction(cid, approve)
+@router.post("/learnings/capture")
+def learning_capture(body: GenericIn):
+    return core.agents.learnings.capture_correction(body.data.get("text",""), approve=bool(body.data.get("approve")))
+@router.post("/learnings/{lid}/revert")
+def learning_revert(lid: int): return core.agents.learnings.revert(lid)
+@router.get("/sections/overview")
+def sections_overview():
+    return {"briefing": core.sections.office_briefing(), "tasks": core.sections.tasks_overview(),
+            "finance": core.sections.finance_summary(), "projects": core.sections.projects_overview(),
+            "deliveries": core.sections.pending_deliveries(), "automations": core.sections.automations_status()}
+@router.get("/workspace/office/briefing")
+def office_briefing(): return core.sections.office_briefing()
+@router.get("/workspace/tasks/overview")
+def tasks_overview(): return core.sections.tasks_overview()
+@router.get("/workspace/finance/summary")
+def finance_summary(month: str | None = None): return core.sections.finance_summary(month)
+@router.post("/workspace/finance/movements")
+def finance_movement(body: GenericIn): return core.sections.add_movement(**body.data)
+@router.post("/workspace/documents")
+def document_upload(body: GenericIn): return core.sections.upload_document(**body.data)
+@router.get("/workspace/documents/search")
+def document_search(q: str): return {"items": core.sections.search_documents(q)}
+@router.get("/workspace/projects/overview")
+def projects_overview(): return {"projects": core.sections.projects_overview()}
+@router.post("/workspace/automations")
+def automation_create(body: GenericIn): return core.sections.create_automation(**body.data)
+@router.post("/workspace/automations/{iid}/run")
+def automation_run(iid: int): return core.sections.run_automation(iid)
+@router.post("/workspace/deliveries/{iid}/action")
+def delivery_action(iid: int, body: GenericIn):
+    return core.sections.delivery_action(iid, body.data.get("action","approve"), body.data.get("note",""))
+@router.post("/workspace/communications")
+def communication_queue(body: GenericIn): return core.sections.queue_communication(**body.data)
+@router.post("/workspace/communications/{iid}/approve")
+def communication_approve(iid: int): return core.sections.approve_communication(iid)
+@router.get("/workspace/contacts/search")
+def contacts_search(q: str): return {"items": core.sections.search_contacts(q)}
+@router.get("/integrations/adapters")
+def adapters_status(probe: bool = False): return {"adapters": core.integrations.adapter_status(probe=probe)}
+@router.post("/integrations/{name}/health")
+def adapter_health(name: str): return core.integrations.adapter_health(name)
+@router.post("/integrations/{channel}/send")
+def adapter_send(channel: str, body: GenericIn):
+    return core.integrations.adapter_send(channel, body.data.get("recipient",""), body.data.get("body",""))

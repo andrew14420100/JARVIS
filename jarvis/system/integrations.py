@@ -4,11 +4,15 @@ import platform, shutil, subprocess
 from pathlib import Path
 from typing import Any
 import httpx
+from .integrations_adapters import AdapterRegistry
 from .net import http_client
 
 class Integrations:
-    def __init__(self, memory, security):
+    def __init__(self, memory, security, adapters: AdapterRegistry | None = None):
         self.memory, self.security = memory, security
+        # Adapter reali con health autenticata; interruttori on/off condivisi.
+        self.adapters = adapters or AdapterRegistry(
+            enabled_fn=lambda name: self._enabled(name))
     def _enabled(self, name: str) -> bool:
         return bool(self.memory.get_setting(f"integration.{name}", True))
     def set_enabled(self, name: str, enabled: bool) -> dict:
@@ -18,7 +22,8 @@ class Integrations:
         return {"name": name, "enabled": bool(enabled)}
     @staticmethod
     def catalog_names() -> list[str]:
-        return ["github","vscode","powershell","browser","flixit","gimzzy","llamacpp","cloud_providers","calendar","email","smart_home"]
+        return ["github","vscode","powershell","browser","flixit","gimzzy","llamacpp","cloud_providers","calendar","email","smart_home",
+                "telegram","discord","whatsapp","cloudflare","gmail","google-calendar","google-drive","aws","oracle"]
     def status(self) -> list[dict[str, Any]]:
         git = shutil.which("git"); code = shutil.which("code")
         ps = shutil.which("powershell") or shutil.which("pwsh")
@@ -50,18 +55,33 @@ class Integrations:
             {"name":"smart_home","enabled":self._enabled("smart_home"),"available":False,
              "detail":"Nessun dispositivo configurato. Integrazione futura dichiarata."},
         ]
+        for adapter in self.adapters.status():
+            items.append({"name": adapter["name"], "enabled": adapter["enabled"],
+                          "available": adapter["state"] == "operativa",
+                          "state": adapter["state"], "detail": adapter["detail"],
+                          "missing_env": adapter["missing_env"]})
         return items
+    # --- adapter reali: health autenticata / invio (modulo B) ---
+    def adapter_status(self, probe: bool = False) -> list[dict]:
+        """Stato adapter; probe=True esegue le health autenticate reali."""
+        return self.adapters.status(probe=probe)
+    def adapter_health(self, name: str) -> dict:
+        if name not in self.adapters.names():
+            raise ValueError(f"Integrazione sconosciuta: {name}")
+        result = self.adapters.health(name)
+        self.security.audit(f"integration.{name}.health", result["state"])
+        return result
+    def send(self, channel: str, recipient: str, text: str,
+             subject: str = "") -> dict:
+        """Invio reale via adapter (telegram/discord/whatsapp/gmail)."""
+        result = self.adapters.send(channel, recipient, text, subject)
+        self.security.audit(f"integration.{channel}.send",
+                            "ok" if result.get("ok") else
+                            f"errore: {result.get('error', '')[:120]}")
+        return result
     def github_repo(self, owner: str, repo: str) -> dict:
         if not self._enabled("github"): return {"ok": False, "error": "Integrazione GitHub disattivata, signore."}
-        try:
-            with http_client(timeout=10) as c:
-                r = c.get(f"https://api.github.com/repos/{owner}/{repo}",
-                          headers={"Accept":"application/vnd.github+json","User-Agent":"JARVIS-local"})
-                r.raise_for_status(); d = r.json()
-            return {"ok": True, "full_name": d["full_name"], "default_branch": d["default_branch"],
-                    "open_issues": d["open_issues_count"], "updated_at": d["updated_at"], "private": d["private"]}
-        except Exception as exc:
-            return {"ok": False, "error": f"GitHub non raggiungibile o repo non pubblico: {exc}"}
+        return self.adapters.get("github").repo(owner, repo)
     def open_vscode(self, path: str) -> dict:
         if not self._enabled("vscode"): return {"ok": False, "error": "Integrazione VS Code disattivata."}
         code = shutil.which("code")

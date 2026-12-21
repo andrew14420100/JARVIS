@@ -8,7 +8,7 @@ Import con verifica integrita' prima di toccare la destinazione e
 pre-backup per rollback.
 """
 from __future__ import annotations
-import hashlib, io, json, os, re, sqlite3, tarfile, time
+import gzip, hashlib, io, json, os, re, sqlite3, tarfile, time
 from pathlib import Path
 
 SECRET_KEY = re.compile(r"(?i)(password|secret|token|api[_-]?key|pin|credential|private)")
@@ -63,6 +63,8 @@ def export_bundle(db_path, out_path, *, repo_root=".", env=None, label="gcp-to-o
 def verify_bundle(bundle_path) -> dict:
     bundle_path = Path(bundle_path)
     try:
+        with gzip.open(bundle_path, "rb") as gz:
+            while gz.read(1024*1024): pass  # CRC gzip: manomissioni rifiutate
         with tarfile.open(bundle_path, "r:gz") as tar:
             members = {m.name: tar.extractfile(m).read() for m in tar.getmembers() if m.isfile()}
     except Exception as exc:

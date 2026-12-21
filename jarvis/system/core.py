@@ -12,6 +12,8 @@ from .ops import BackupManager, OpsMonitor
 from .telephony import TelephonyEngine
 from .queue import CloudWorker, TaskQueue
 from .agents import AgentSystem
+from .orchestrator import Orchestrator
+from .tools import ToolRegistry
 from .events import EventBus
 from .integrations import Integrations
 from .memory_engine import MemoryEngine
@@ -47,9 +49,6 @@ class JarvisCore:
         self.router = NeuralRouter(self.models, self.inference, self.security)
         self.actions = ActionEngine(self.security)
         self.providers = ProviderRouter(self.router, QuotaTracker(db_path))
-        self.agents = AgentSystem(self.router, self.memory, self.security, self.events,
-                                  lambda: system_snapshot(top_processes=3),
-                                  chat_fn=self.providers.chat)
         self.vision = VisionEngine(self.security, self.router)
         self.proactive = ProactiveEngine(self.memory, self.events, lambda: system_snapshot(top_processes=0))
         self.integrations = Integrations(self.memory, self.security)
@@ -59,13 +58,60 @@ class JarvisCore:
         self.auth = AuthStore(db_path)
         self.queue = TaskQueue(db_path)
         self.notifications = Notifications(self.proactive)
+        self.workspace = Workspace(db_path, self.memory, self.security)
+        # Agenti operativi: tool guardati + orchestratore persistente.
+        self.tools = ToolRegistry(
+            db_path, memory=self.memory, workspace=self.workspace,
+            security=self.security, notify_fn=self.notifications.send,
+            autonomy_fn=self.workspace.autonomy,
+            sandbox_dir=Path(db_path).parent / "agent_files")
+        self.orchestrator = Orchestrator(
+            db_path, self.tools, workspace=self.workspace, memory=self.memory,
+            security=self.security, events=self.events,
+            chat_fn=self.providers.chat, llm_available_fn=self._llm_available,
+            notify_fn=self.notifications.send)
+        self.agents = AgentSystem(self.router, self.memory, self.security, self.events,
+                                  lambda: system_snapshot(top_processes=3),
+                                  chat_fn=self.providers.chat,
+                                  workspace=self.workspace,
+                                  notifications=self.notifications,
+                                  tools=self.tools, orchestrator=self.orchestrator,
+                                  llm_available_fn=self._llm_available)
+        # L'orchestratore risolve i profili organigramma tramite AgentSystem.
+        self.orchestrator.agent_profile_fn = self.agents.profile
+        # Sezioni funzionali + adapter integrazioni collegati.
+        self.sections = self.workspace.flows(
+            queue=self.queue,
+            notify=lambda t, b, p=2: self.notifications.send(t, b, p),
+            adapters=getattr(self.integrations, 'adapters', None))
+        try: self.proactive.attach_flows(self.sections)
+        except Exception: pass
+        if getattr(self.integrations, 'adapters', None) is not None:
+            try: self.notifications.attach_adapters(self.integrations.adapters)
+            except Exception: pass
         self.worker = CloudWorker(self)
         self.backups = BackupManager(db_path)
         self.ops = OpsMonitor(db_path, self.backups, time.time())
         self.telephony = TelephonyEngine(core=self)
-        self.workspace = Workspace(db_path, self.memory, self.security)
+        import os as _os
+        if _os.environ.get('JARVIS_TELEPHONY_ENABLED') == '1':
+            try:
+                self.telephony.start_caller_registry(); self.telephony.start_audiosocket()
+            except Exception: pass
         self.state = "idle"; self.mic_enabled = True; self.started_at = time.time()
         self.events.publish("core.started", {"version": VERSION}, "core")
+    def _llm_available(self) -> bool:
+        """True solo se un provider è configurato+abilitato o c'è un modello locale."""
+        try:
+            st = self.providers.status()
+            if any(p.get("configured") and p.get("enabled") for p in st["providers"]):
+                return True
+            return bool(st.get("local_accelerator_models"))
+        except Exception:
+            return False
+    def process_agent_due(self) -> dict:
+        """Run agenti dovute (scheduling domani/retry): il worker la chiama a giro."""
+        return self.orchestrator.process_due()
     # stato
     def status(self) -> dict[str, Any]:
         return {"version": VERSION, "state": self.state, "mic_enabled": self.mic_enabled,
@@ -76,6 +122,9 @@ class JarvisCore:
                 "models_installed": self.router.available_models(),
                 "hardware": hardware(),
                 "memory": self.memory.stats(), "agents": self.agents.catalog(),
+                "orchestrator": self.orchestrator.status(),
+                "tools": [t["name"] for t in self.tools.catalog()],
+                "autonomy": self.workspace.autonomy(),
                 "voice": voice_capabilities(), "vision": self.vision.status(),
                 "windows": {"autostart": win.autostart_status(), "tray": win.tray_status()},
                 "integrations": self.integrations.status(),
@@ -131,8 +180,19 @@ class JarvisCore:
                 return self._finish_turn(tid, text, reply,
                     {"source": "system-monitor-reale", "snapshot": snap,
                      "injection_scan": scan}, provider="system-monitor")
+            if low.startswith(("correzione:", "impara che", "impara:")):
+                correction = re.sub(r"(?i)^(correzione:|impara che|impara:)\s*", "", text)
+                learning = self.agents.learnings.capture_correction(correction)
+                return self._finish_turn(tid, text,
+                    "Correzione registrata, signore: è proposta nell'Auto Learning "
+                    "e diventerà regola operativa appena la approva. "
+                    f"(id {learning['id']})",
+                    {"source": "auto-learning", "learning": learning,
+                     "injection_scan": scan}, provider="auto-learning")
             if low.startswith("ricorda che") or low.startswith("ricordati che"):
-                saved = self.memory.add(text, "long_term", title="Preferenza dichiarata")
+                saved = self.memory.add(text, "long_term", title="Preferenza dichiarata",
+                                        source="user", confidence=1.0,
+                                        created_by="andrea")
                 return self._finish_turn(tid, text,
                     "Memorizzato, signore. Lo ricorderò anche dopo il riavvio.",
                     {"source": "memory", "memory": saved, "injection_scan": scan},

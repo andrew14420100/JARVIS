@@ -169,6 +169,38 @@ class Workspace:
             try: memories = self.memory.search(query, limit=10)
             except Exception: memories = []
         return {"query": query, "items": items, "agents": agents, "memories": memories}
+    def update_meta(self, iid: int, **patch) -> dict | None:
+        """Merge atomico (sotto lock) del meta JSON di un record."""
+        with self._lock, self._con() as c:
+            r = c.execute("SELECT meta FROM ws_items WHERE id=?", (iid,)).fetchone()
+            if not r: return None
+            meta = json.loads(r["meta"] or "{}"); meta.update(patch)
+            c.execute("UPDATE ws_items SET meta=?,updated_at=? WHERE id=?",
+                      (json.dumps(meta), time.time(), iid)); c.commit()
+        return self.get_item(iid)
+    def items_where(self, section: str | None = None, status: str | None = None,
+                    project: str | None = None, due_before: float | None = None,
+                    due_after: float | None = None, limit: int = 500) -> list[dict]:
+        """Query filtrata sui record (base dei flussi di sezione, sections.py)."""
+        sql, args = "SELECT * FROM ws_items WHERE 1=1", []
+        if section is not None:
+            if section not in SECTIONS: raise ValueError(f"Sezione sconosciuta: {section}")
+            sql += " AND section=?"; args.append(section)
+        if status is not None: sql += " AND status=?"; args.append(status)
+        if project is not None: sql += " AND project=?"; args.append(project)
+        if due_before is not None: sql += " AND due IS NOT NULL AND due<=?"; args.append(due_before)
+        if due_after is not None: sql += " AND due IS NOT NULL AND due>=?"; args.append(due_after)
+        sql += " ORDER BY COALESCE(due, created_at), id LIMIT ?"; args.append(int(limit))
+        with self._lock, self._con() as c:
+            return [self._item(r) for r in c.execute(sql, args)]
+    def flows(self, queue=None, notify=None, adapters=None):
+        """Flussi funzionali di sezione (automazioni, finanze, documenti...).
+
+        Import locale per evitare cicli: sections.py usa Workspace in duck-typing.
+        Il coordinatore (core/api) puo' costruire SectionFlows direttamente.
+        """
+        from .sections import SectionFlows
+        return SectionFlows(self, queue=queue, notify=notify, adapters=adapters)
     # --- organigramma ---
     def agents(self) -> list[dict]:
         with self._lock, self._con() as c:
@@ -275,7 +307,10 @@ class Workspace:
             elif present: state = "parziale"
             else: state = "BLOCCATA DA CREDENZIALI"
             out.append({"slug": slug, "name": name, "state": state,
-                        "required_env": envs, "present_env": present})
+                        "required_env": envs, "present_env": present,
+                        "missing_env": [e for e in envs if e not in present],
+                        "note": "Presenza credenziali, non probe: per lo stato "
+                                "verificato usare integrations_adapters.AdapterRegistry."})
         return out
     def overview(self) -> dict:
         with self._lock, self._con() as c:
@@ -284,7 +319,9 @@ class Workspace:
             upcoming = [self._item(r) for r in c.execute(
                 "SELECT * FROM ws_items WHERE due IS NOT NULL AND due>=? ORDER BY due LIMIT 10",
                 (time.time(),))]
+        overdue = sum(1 for i in self.items_where(section="attivita", due_before=time.time())
+                      if i["status"] not in ("completata", "chiusa"))
         return {"sections": self.sections(), "agents": self.agents(),
-                "open_tasks": open_tasks, "upcoming": upcoming,
+                "open_tasks": open_tasks, "overdue_tasks": overdue, "upcoming": upcoming,
                 "autonomy": self.autonomy(), "integrations": self.integrations(),
                 "learnings_pending": sum(1 for l in self.learnings() if l["status"] == "proposto")}

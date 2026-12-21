@@ -586,6 +586,38 @@ class ConversationEngine:
         ranked = sorted(found.values(), key=lambda h: h.get("score", 0), reverse=True)
         return ranked[: self.memory_limit]
 
+
+    def _approved_learnings(self, text: str, limit: int = 3) -> list[dict]:
+        """Auto-learning approvati pertinenti, letti dalla tabella workspace.
+
+        È il consumo reale delle correzioni approvate in chat: entrano nel
+        contesto del modello, non restano CRUD decorativo.
+        """
+        try:
+            with self._lock, self._con() as c:
+                if not c.execute("SELECT 1 FROM sqlite_master WHERE type='table'"
+                                 " AND name='learnings'").fetchone():
+                    return []
+                rows = [dict(r) for r in c.execute(
+                    "SELECT id,title,procedure,version FROM learnings"
+                    " WHERE status='approvato' ORDER BY id DESC LIMIT 50")]
+        except Exception:
+            return []
+        qtok = {t for t in _normalize(text).split() if len(t) >= 3}
+        def score(row):
+            hay = set(_normalize(row["title"] + " " + row["procedure"]).split())
+            return len(qtok & hay)
+        rows.sort(key=score, reverse=True)
+        return [r for r in rows if score(r) > 0][:limit]
+
+    def _graph_lines(self, text: str) -> list[str]:
+        if self.memory is None or not hasattr(self.memory, "graph_context"):
+            return []
+        try:
+            return self.memory.graph_context(text)["lines"][:5]
+        except Exception:
+            return []
+
     def build_context(self, thread_id: str, text: str, persona: str | None = None,
                       project: str | None = None) -> tuple[list[dict], dict]:
         """Contesto economico: persona + riassunto + memorie mirate + ultimi messaggi.
@@ -627,9 +659,24 @@ class ConversationEngine:
             )
         if memories:
             system_parts.append(
-                "Ricordi reali pertinenti (dalla memoria di Andrea):\n"
-                + "\n".join(f"- {m['content'][:300]}" for m in memories)
+                "Ricordi reali pertinenti (dalla memoria di Andrea, con provenienza):\n"
+                + "\n".join(
+                    f"- {m['content'][:300]}"
+                    + (f" [fonte: {m.get('source')}, affidabilità {m.get('reliability')}]"
+                       if m.get("source") else "")
+                    for m in memories)
             )
+        graph_lines = self._graph_lines(text)
+        if graph_lines:
+            system_parts.append(
+                "Knowledge Graph (relazioni reali tra progetti/persone):\n"
+                + "\n".join(f"- {line}" for line in graph_lines))
+        learnings = self._approved_learnings(text)
+        if learnings:
+            system_parts.append(
+                "Procedure apprese da correzioni di Andrea (approvate, da seguire):\n"
+                + "\n".join(f"- [{l['title']}] {l['procedure'][:400]}"
+                             for l in learnings))
         if activities:
             lines = []
             for a in activities[:5]:
@@ -678,6 +725,8 @@ class ConversationEngine:
             "summary_used": summary_used,
             "summary_kind": thread.get("summary_kind") or None,
             "memories_used": len(memories),
+            "learnings_used": len(learnings),
+            "graph_lines_used": len(graph_lines),
             "activities_used": len(activities[:5]),
             "tokens_est": sum(estimate_tokens(m["content"]) for m in messages),
             "context_token_budget": budget,

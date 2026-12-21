@@ -40,3 +40,13 @@ NON IMPLEMENTATA.
 ```bash
 curl -fsSL https://raw.githubusercontent.com/andrew14420100/JARVIS/jarvis-foundation/deploy/aws/install.sh | bash
 ```
+
+## Secondo giro (22 dicembre 2026) — stati onesti
+
+- VERIFICATA: agenti operativi con 17 tool guardati, loop pianifica/esegui/verifica/correggi, handoff, delega parallela, orchestratore persistente checkpoint/lease/retry/idempotenza/scheduling, ripresa dopo riavvio, avviso fine lavoro.
+- VERIFICATA: memoria provenienza/affidabilità/contraddizioni con approvazione, TF-IDF locale dichiarato, KG nel contesto; auto-learning da correzioni approvato/reversibile e consumato in contesto/planner.
+- VERIFICATA: sezioni funzionali (automazioni scheduler, calendario promemoria, finanze aggregazioni/budget, documenti upload/ricerca, progetti aggregati, briefing Ufficio, consegne approvabili, comunicazioni coda approvazione).
+- VERIFICATA con mock dichiarati + GitHub pubblico reale: adapter integrazioni health autenticata (GitHub, Telegram, Discord, Cloudflare, Google OAuth, WhatsApp ufficiale, AWS SigV4); BLOCCATA DA CREDENZIALI: prove live con account Andrea, Oracle probe.
+- IMPLEMENTATA MA DA COLLAUDARE: UI premium chat parallele/⌘K/nucleo 3D 6.500 particelle/7 stati (anteprima screenshot desktop+mobile), voce browser wake word/VAD/barge-in/latenza (microfono Andrea), telefonia AudioSocket caller/allowlist/PIN/VAD/persistenza (Ehiweb credenziali, faster-whisper/Piper da installare sul server).
+- Collaudo demo reale: repo GitHub analizzato via API, multi-agente parallelo, modifica sandbox verificata da test, memoria dopo riavvio, learning cambia decisione, checkpoint domani, delega complessa inizio-fine: scripts/demo_operativa.py.
+- NON IMPLEMENTATA: wake word cloud sempre attiva fuori browser, analisi visiva allegati, parità commerciale MARK (fatturazione SDI ecc. fuori scope personale).
