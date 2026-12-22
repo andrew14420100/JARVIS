@@ -29,9 +29,10 @@ from concurrent.futures import ThreadPoolExecutor, TimeoutError as FutureTimeout
 from dataclasses import asdict, dataclass, field
 from email.utils import parsedate_to_datetime
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, Iterator
 
 import httpx
+from .latency_router import Candidate, parse_sse_delta, plan_attempts, profile_for
 from .net import http_client
 
 # Status HTTP che indicano quota/crediti esauriti o accesso free revocato:
@@ -527,6 +528,15 @@ class CloudProvider:
     def chat(self, messages: list[dict], task: str) -> dict:
         raise NotImplementedError
 
+    def chat_stream(self, messages: list[dict], task: str,
+                    timeout_s: float | None = None) -> Iterator[dict]:
+        """Fallback non-streaming dichiarato: un solo delta, mai duplicato."""
+        out = self.chat(messages, task)
+        if out.get("content"):
+            yield {"type": "delta", "content": out["content"],
+                   "provider": self.name, "model": out.get("model") or self.model_for(task),
+                   "usage": out.get("usage") or {}, "streaming": False}
+
 
 class CloudflareWorkersAI(CloudProvider):
     name = "cloudflare-workers-ai"
@@ -590,6 +600,22 @@ class HuggingFaceInference(CloudProvider):
         return {"ok": True, "content": data["choices"][0]["message"].get("content", ""),
                 "provider": self.name, "model": self.model, "usage": data.get("usage", {})}
 
+    def chat_stream(self, messages, task, timeout_s=None):
+        prof = profile_for(task, "voice")
+        with http_client(timeout=timeout_s or prof.attempt_timeout_s) as c:
+            with c.stream("POST", "https://router.huggingface.co/v1/chat/completions",
+                          headers={"Authorization": f"Bearer {self.token}"},
+                          json={"model": self.model, "messages": messages,
+                                "stream": True, "max_tokens": prof.max_tokens,
+                                "temperature": prof.temperature}) as r:
+                r.raise_for_status()
+                for line in r.iter_lines():
+                    delta = parse_sse_delta(line)
+                    if delta:
+                        yield {"type": "delta", "content": delta,
+                               "provider": self.name, "model": self.model,
+                               "streaming": True}
+
 
 class OpenAICompatFree(CloudProvider):
     """Provider OpenAI-compatibile con free tier: chiave di Andrea solo in env del server.
@@ -638,6 +664,24 @@ class OpenAICompatFree(CloudProvider):
         return {"ok": True, "content": data["choices"][0]["message"].get("content", ""),
                 "provider": self.name, "model": model, "usage": data.get("usage", {})}
 
+    def chat_stream(self, messages, task, timeout_s=None):
+        model = self.model_for(task)
+        prof = profile_for(task, "voice")
+        with http_client(timeout=timeout_s or prof.attempt_timeout_s) as c:
+            with c.stream("POST", f"{self.base.rstrip('/')}/chat/completions",
+                          headers={"Authorization": f"Bearer {self.key}"},
+                          json={"model": model, "messages": messages,
+                                "stream": True,
+                                "max_tokens": prof.max_tokens,
+                                "temperature": prof.temperature}) as r:
+                r.raise_for_status()
+                for line in r.iter_lines():
+                    delta = parse_sse_delta(line)
+                    if delta:
+                        yield {"type": "delta", "content": delta,
+                               "provider": self.name, "model": model,
+                               "streaming": True}
+
 
 # Modelli Groq dic 2026: gpt-oss-120b per ragionamento/codice, gpt-oss-20b veloce.
 GROQ_TASK_MODELS = {
@@ -685,6 +729,22 @@ class AnonymousTrialProvider(CloudProvider):
         return {"ok": True, "content": data["choices"][0]["message"].get("content", ""),
                 "provider": self.name, "model": data.get("model", self.model),
                 "usage": data.get("usage", {})}
+
+    def chat_stream(self, messages, task, timeout_s=None):
+        prof = profile_for(task, "voice")
+        with http_client(timeout=timeout_s or prof.attempt_timeout_s,
+                         follow_redirects=True) as c:
+            with c.stream("POST", f"{self.base.rstrip('/')}/chat/completions",
+                          json={"model": self.model, "messages": messages,
+                                "stream": True, "max_tokens": prof.max_tokens,
+                                "temperature": prof.temperature}) as r:
+                r.raise_for_status()
+                for line in r.iter_lines():
+                    delta = parse_sse_delta(line)
+                    if delta:
+                        yield {"type": "delta", "content": delta,
+                               "provider": self.name, "model": self.model,
+                               "streaming": True}
 
 
 def build_default_providers() -> list[CloudProvider]:
@@ -1048,6 +1108,156 @@ class ProviderRouter:
                 f"provider oltre la deadline di {timeout:.0f}s") from exc
         finally:
             pool.shutdown(wait=False, cancel_futures=True)
+
+
+    def _stream_candidates(self, task: str, *, sensitive: bool,
+                           allowlist: set[str] | None) -> tuple[list[Candidate], dict[str, CloudProvider], list[str]]:
+        metrics = {(m["provider"], m["model"]): m for m in self.quota.metrics()}
+        candidates: list[Candidate] = []
+        by_name: dict[str, CloudProvider] = {}
+        errors: list[str] = []
+        for rank, provider in enumerate(self.chain_for(task)):
+            by_name[provider.name] = provider
+            if not provider.enabled():
+                errors.append(f"{provider.name}: disattivato")
+                continue
+            excluded = self._allowed(provider, sensitive=sensitive,
+                                     allowed_providers=allowlist)
+            if excluded:
+                errors.append(excluded)
+                continue
+            if not provider.configured():
+                continue
+            budget = self.budget_for(provider)
+            ratio = max((float(v.get("ratio") or 0) for v in budget.values()),
+                        default=0.0)
+            model = provider.model_for(task)
+            metric = metrics.get((provider.name, model)) or {}
+            avg = metric.get("avg_latency_ms")
+            candidates.append(Candidate(
+                name=provider.name, model=model,
+                quality=0.85 if task in ("reasoning", "coding", "planning") else 0.75,
+                privacy_tier=PRIVACY_TIERS.get(provider.name, "standard"),
+                configured=True, enabled=True, vision=(task == "vision"),
+                cooldown_until=self.quota.cooldown_until(provider.name),
+                budget_ratio=ratio,
+                p50_ms=float(avg) if avg else None,
+                # Le metriche persistenti hanno media, non p95: stima prudente
+                # dichiarata, sostituibile quando ci saranno percentili reali.
+                p95_ms=(float(avg) * 1.6 if avg else None),
+                success_rate=metric.get("success_rate"),
+                samples=int(metric.get("requests") or 0), chain_rank=rank))
+        return candidates, by_name, errors
+
+    def chat_stream(self, messages: list[dict], text: str,
+                    task: str = "conversation", *, channel: str = "voice",
+                    sensitive: bool = False, privacy_level: str | None = None,
+                    allowed_providers=None, complexity: int = 1) -> Iterator[dict]:
+        """Streaming cloud selezionato da latency_router.
+
+        Fallback solo prima del primo delta: dopo contenuto emesso un errore
+        chiude il turno come parziale, senza far ripetere la risposta a un
+        altro provider. Nessuna dipendenza da PC/LM Studio nel percorso cloud;
+        il locale resta emergenza finale dichiarata se già disponibile.
+        """
+        sensitive = sensitive or privacy_level == "sensitive"
+        allowlist = self._allowlist(allowed_providers)
+        candidates, by_name, errors = self._stream_candidates(
+            task, sensitive=sensitive, allowlist=allowlist)
+        plan = plan_attempts(candidates, task=task, channel=channel,
+                             complexity=complexity, sensitive=sensitive,
+                             needs_vision=(task == "vision"))
+        attempted: list[str] = []
+        for name, model, timeout_s in plan.attempts:
+            provider = by_name[name]
+            attempted.append(name)
+            started = time.perf_counter()
+            emitted = False
+            first_ms = None
+            try:
+                for chunk in provider.chat_stream(messages, task, timeout_s):
+                    content = chunk.get("content") or ""
+                    if not content:
+                        continue
+                    if first_ms is None:
+                        first_ms = (time.perf_counter() - started) * 1000
+                    emitted = True
+                    yield {"type": "delta", "content": content,
+                           "provider": name,
+                           "model": chunk.get("model") or model,
+                           "source": "cloud", "task": task,
+                           "streaming": bool(chunk.get("streaming", True)),
+                           "attempted": list(attempted),
+                           "first_token_ms": round(first_ms, 1)}
+                if not emitted:
+                    raise RuntimeError("risposta provider vuota")
+            except Exception as exc:
+                latency_ms = (time.perf_counter() - started) * 1000
+                kind = classify_provider_error(exc)
+                code = quota_status_code(exc)
+                if kind == "quota" and code is not None:
+                    self.quota.set_cooldown(name, self._cooldown_seconds(exc, code),
+                                            f"HTTP {code} quota")
+                elif kind in ERROR_COOLDOWN_SECONDS:
+                    self.quota.set_cooldown(
+                        name, retry_after_seconds(exc)
+                        or float(ERROR_COOLDOWN_SECONDS[kind]), kind)
+                self.quota.record_attempt(name, model, task=task, ok=False,
+                                          error_kind=kind,
+                                          latency_ms=latency_ms,
+                                          detail=str(exc))
+                errors.append(f"{name}: {kind}")
+                if emitted:
+                    yield {"type": "error", "error": "Risposta interrotta, signore.",
+                           "provider": name, "model": model, "source": "cloud",
+                           "task": task, "partial": True,
+                           "attempted": list(attempted),
+                           "fallback_errors": errors}
+                    return
+                continue
+            latency_ms = (time.perf_counter() - started) * 1000
+            self.quota.record(name, 0, 0)
+            self.quota.record_attempt(name, model, task=task, ok=True,
+                                      latency_ms=latency_ms,
+                                      detail=f"stream first_token_ms={first_ms:.1f}")
+            self.quota.clear_cooldown(name)
+            self._last_provider = name
+            yield {"type": "done", "provider": name, "model": model,
+                   "source": "cloud", "task": task,
+                   "attempted": list(attempted), "fallback_errors": errors,
+                   "first_token_ms": round(first_ms or latency_ms, 1),
+                   "latency_ms": round(latency_ms, 1),
+                   "selection": {"deadline_ms": plan.first_token_deadline_ms,
+                                 "attempts": [a[0] for a in plan.attempts]}}
+            return
+        # Emergenza locale opzionale: non richiesta per funzionare in cloud.
+        emergency = getattr(self.local, "chat_stream", None)
+        if callable(emergency):
+            emitted = False
+            try:
+                for chunk in emergency(messages, text_for_route=text):
+                    if chunk.get("type") == "delta" and chunk.get("content"):
+                        emitted = True
+                        yield {**chunk, "source": "llama.cpp-locale",
+                               "task": task, "attempted": attempted,
+                               "fallback_errors": errors, "emergency_local": True}
+                    elif chunk.get("type") == "done" and emitted:
+                        yield {**chunk, "source": "llama.cpp-locale",
+                               "task": task, "attempted": attempted,
+                               "fallback_errors": errors, "emergency_local": True}
+                        return
+                if emitted:
+                    yield {"type": "done", "source": "llama.cpp-locale",
+                           "task": task, "attempted": attempted,
+                           "fallback_errors": errors, "emergency_local": True}
+                    return
+            except Exception as exc:
+                errors.append(f"llama.cpp-locale: {classify_provider_error(exc)}")
+        yield {"type": "error",
+               "error": "Mi perdoni, signore: in questo momento non riesco a rispondere per intero.",
+               "source": "none", "task": task, "attempted": attempted,
+               "fallback_errors": errors, "queue_suggested": True,
+               "suspended": True}
 
     def chat(self, messages: list[dict], text: str, task: str = "conversation",
              *, sensitive: bool = False, privacy_level: str | None = None,

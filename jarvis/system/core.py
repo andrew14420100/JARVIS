@@ -342,7 +342,7 @@ class JarvisCore:
             local = self.local_reply(
                 text, seed=max(0, (len(conv.messages(tid)) - 1) // 2))
             if local:
-                return self._finish_turn(tid, text, local["content"],
+                return self._finish_turn(tid, text, sanitize_conversational(local["content"]).text,
                     {"source": "locale", "local_intent": local["intent"],
                      "local_meta": local["meta"], "injection_scan": scan,
                      "background_jobs_human":
@@ -501,7 +501,7 @@ class JarvisCore:
     def chat_stream(self, text: str, history: list[dict] | None = None,
                     thread_id: str | None = None,
                     project: str | None = None) -> Iterator[dict]:
-        """Streaming sul router locale (source dichiarata), salvato nel thread.
+        """Streaming sul router cloud (source dichiarata), salvato nel thread.
 
         Usa lo stesso contesto compresso di `chat`; il primo chunk dichiara
         thread_id/context_stats/budget, l'ultimo chunk del router resta suo.
@@ -524,9 +524,10 @@ class JarvisCore:
                                          "memories_used": 0, "tokens_est": 0,
                                          "history_imported": imported},
                        "budget": conv.budget_status()}
-                conv.add_message(tid, "assistant", local["content"],
+                local_content=sanitize_conversational(local["content"]).text
+                conv.add_message(tid, "assistant", local_content,
                                  provider="locale")
-                yield {"type": "delta", "content": local["content"],
+                yield {"type": "delta", "content": local_content,
                        "thread_id": tid, "source": "locale",
                        "local_intent": local["intent"]}
                 yield {"type": "done", "thread_id": tid, "source": "locale"}
@@ -534,44 +535,62 @@ class JarvisCore:
                 self._chat_finished()
             return
         conv.maybe_summarize(tid)
-        # Il router locale aggiunge già PERSONA: qui solo guida di stile
-        # ciclo 4 (persona vuota -> solo STYLE_GUIDE), senza duplicarla.
+        from .router import PERSONA, classify
+        task, _ = classify(text) if text else ("conversation", None)
+        turn = analyze_turn(text, conv.messages(tid)[-7:-1]) if text else {"flags": {}}
+        if turn.get("flags", {}).get("complex") and task == "fast":
+            task = "planning"
         jobs = self.background_jobs()
         messages, stats = conv.build_context(
-            tid, text, persona="", project=project, background_jobs=jobs)
+            tid, text, persona=PERSONA, project=project, background_jobs=jobs)
         stats["history_imported"] = imported
         yield {"type": "thread", "thread_id": tid, "context_stats": stats,
                "background_jobs_human": describe_background_jobs(jobs),
-               "budget": conv.budget_status(), "source": "router-locale"}
+               "budget": conv.budget_status(), "source": "cloud", "task": task}
         if not text:
             yield {"type": "error", "error": "Messaggio vuoto, signore.", "thread_id": tid}
             return
         self._chat_started(); self.set_state("thinking")
         collected: list[str] = []; saw_error = None; stream_san = StreamingSanitizer()
+        provider = model = ""; saved = False
         try:
-            for chunk in self.router.chat_stream(messages, text_for_route=text):
+            for chunk in self.providers.chat_stream(messages, text, task, channel="voice"):
                 if chunk.get("type") == "delta":
-                    chunk = {**chunk, "content": stream_san.feed(chunk["content"])}
-                    if not chunk["content"]:
+                    clean = stream_san.feed(chunk.get("content", ""))
+                    if not clean:
                         continue
-                    collected.append(chunk["content"])
+                    collected.append(clean)
+                    provider = chunk.get("provider", provider)
+                    model = chunk.get("model", model)
+                    yield {**chunk, "content": clean, "thread_id": tid}
+                elif chunk.get("type") == "done":
+                    provider = chunk.get("provider", provider)
+                    model = chunk.get("model", model)
+                    tail = stream_san.flush()
+                    if tail:
+                        collected.append(tail)
+                        yield {"type": "delta", "content": tail, "thread_id": tid,
+                               "source": chunk.get("source", "cloud"),
+                               "provider": provider, "model": model, "task": task}
+                    yield {**chunk, "thread_id": tid}
                 elif chunk.get("type") == "error":
-                    saw_error = chunk.get("error")
-                    continue  # sostituito sotto dal degrado locale dichiarato
-                yield {**chunk, "thread_id": tid, "source": "router-locale"}
-            if collected:
+                    saw_error = chunk
+                    if collected:
+                        yield {**chunk, "thread_id": tid,
+                               "error": "Risposta interrotta, signore."}
+            if collected and not saved:
                 reply = "".join(collected)
-                conv.add_message(tid, "assistant", reply, provider="router-locale")
+                conv.add_message(tid, "assistant", reply, provider=provider or "cloud")
                 conv.record_usage(stats["tokens_est"] + estimate_tokens(reply))
                 self.memory.add(f"Andrea: {text}\nJARVIS: {reply}", "conversation")
-            elif saw_error:
-                reply = conv.degraded_reply(tid, text, reason="provider",
-                                            background_jobs=jobs)
+                saved = True
+            elif saw_error and not collected:
+                reply = sanitize_conversational(conv.degraded_reply(tid, text, reason="provider", background_jobs=jobs)).text
                 conv.add_message(tid, "assistant", reply, provider="locale-degradato")
                 conv.record_usage(degraded=True)
                 yield {"type": "delta", "content": reply, "thread_id": tid,
-                       "source": "locale-degradato", "degraded": True,
-                       "provider_error": saw_error}
-                yield {"type": "done", "thread_id": tid, "source": "locale-degradato"}
+                       "source": "locale-degradato", "degraded": True, "task": task}
+                yield {"type": "done", "thread_id": tid,
+                       "source": "locale-degradato", "task": task}
         finally:
             self._chat_finished()

@@ -253,14 +253,14 @@ def test_attivita_collegate_a_thread_e_progetto(tmp_path):
 def test_chat_stream_salva_nel_thread_con_contesto(tmp_path):
     core, _ = make_core(tmp_path)
 
-    def fake_stream(messages, text_for_route=""):
+    def fake_stream(messages, text, task="conversation", channel="voice"):
         yield {"type": "route", "decision": {"task": "fast"}}
         yield {"type": "delta", "content": "In streaming, signore."}
         yield {"type": "done"}
 
-    core.router.chat_stream = fake_stream  # type: ignore[method-assign]
+    core.providers.chat_stream = fake_stream  # type: ignore[method-assign]
     chunks = list(core.chat_stream("Dimmi qualcosa in streaming"))
-    assert chunks[0]["type"] == "thread" and chunks[0]["source"] == "router-locale"
+    assert chunks[0]["type"] == "thread" and chunks[0]["source"] == "cloud"
     tid = chunks[0]["thread_id"]
     assert chunks[0]["context_stats"]["messages_used"] == 1
     thread = core.conversation.get_thread(tid, include_messages=True)

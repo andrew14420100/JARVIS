@@ -899,6 +899,7 @@ const Sound={ctx:null,analyser:null,buses:{},mode:
    dice: «audio reale» oppure «livello stimato».                     */
 const VoiceOut={mode:'fallback-stimato',analyser:null,level:0,
  bands:{bass:0,mid:0,treble:0},backendTts:null,queue:[],playing:false,
+ generation:0,activeSource:null,controllers:new Set(),firstAudioAt:0,stopRequestedAt:0,lastStopLatencyMs:null,
  async probeBackend(){if(this.backendTts!==null)return this.backendTts;
   try{const caps=await apiOptional('/api/system/voice/capabilities');
    const tts=caps&&(caps.tts||caps);
@@ -909,21 +910,35 @@ const VoiceOut={mode:'fallback-stimato',analyser:null,level:0,
   if(!this.analyser){this.analyser=Sound.ctx.createAnalyser();
    this.analyser.fftSize=512;this.analyser.connect(Sound.buses.voice)}
   return true},
- async speakBackend(text){ /* audio vero: decode -> analyser -> voce */
-  if(!this.ensureAnalyser())return false;
+ async speakBackend(text,generation=this.generation){ /* audio vero: decode -> analyser -> voce */
+  if(!this.ensureAnalyser()||generation!==this.generation)return false;
+  const controller=new AbortController();this.controllers.add(controller);
   try{const t=localStorage.getItem('jarvis_token')||'';
-   const r=await fetch('/api/system/voice/tts',{method:'POST',
+   const r=await fetch('/api/system/voice/tts',{method:'POST',signal:controller.signal,
     headers:{'Content-Type':'application/json',
      ...(t?{Authorization:'Bearer '+t}:{})},
     body:JSON.stringify({text})});
    if(!r.ok)throw new Error('tts HTTP '+r.status);
-   const buf=await Sound.ctx.decodeAudioData(await r.arrayBuffer());
+   const raw=await r.arrayBuffer();
+   if(generation!==this.generation)return false;
+   const buf=await Sound.ctx.decodeAudioData(raw);
+   if(generation!==this.generation)return false;
    this.mode='analyser';
    await new Promise(res=>{const src=Sound.ctx.createBufferSource();
-    src.buffer=buf;src.connect(this.analyser);
-    src.onended=res;src.start()});
-   return true;
-  }catch(e){this.backendTts=false;this.mode='fallback-stimato';return false}},
+    this.activeSource=src;src.buffer=buf;src.connect(this.analyser);
+    src.onended=()=>{if(this.activeSource===src)this.activeSource=null;res()};
+    this.firstAudioAt=performance.now();src.start()});
+   return generation===this.generation;
+  }catch(e){if(e&&e.name==='AbortError')return false;
+   this.backendTts=false;this.mode='fallback-stimato';return false}
+  finally{this.controllers.delete(controller)}},
+ stop(){const started=performance.now();this.stopRequestedAt=started;
+  this.generation++;this.queue.length=0;
+  this.controllers.forEach(c=>{try{c.abort()}catch(e){}});this.controllers.clear();
+  if(this.activeSource){try{this.activeSource.onended=null;this.activeSource.stop()}catch(e){}
+   try{this.activeSource.disconnect()}catch(e){}this.activeSource=null}
+  this.playing=false;this.lastStopLatencyMs=performance.now()-started;
+  window.__jarvisVoiceStopMs=this.lastStopLatencyMs;return this.lastStopLatencyMs},
  /* livello corrente: analyser reale se c'è audio vero, altrimenti
     inviluppo stimato dagli eventi parola (decadimento, niente sin) */
  sample(){if(this.mode==='analyser'&&this.analyser){
@@ -1078,6 +1093,10 @@ async function send(text,viaVoice=false){
   if(!reply)throw new Error('risposta vuota dallo stream');
   feedSpeech(true);
   const ms=performance.now()-t0;noteLatency(ms,firstMs);
+  if(window.__jarvisLastTurn&&VoiceOut.firstAudioAt>window.__jarvisLastTurn.sendAt)
+   window.__jarvisLatencySamples.push({endpointDelayMs:window.__jarvisLastTurn.endpointDelayMs,
+    firstTokenMs:firstMs,firstAudioMs:VoiceOut.firstAudioAt-window.__jarvisLastTurn.speechEndAt,
+    stopMs:VoiceOut.lastStopLatencyMs});
   draft.meta=`${(ms/1000).toFixed(1)}s${firstMs!=null?' · primo token '+
    Math.round(firstMs)+' ms':''} · streaming`;
   saveTabs();renderChat();
@@ -1110,35 +1129,48 @@ function pickVoice(){const vs=speechSynthesis.getVoices();
 let speakingUntil=0;
 function speakSentence(s){if(!speakOn)return;
  const clean=s.replace(/[*_`#]/g,'').trim();if(!clean)return;
- setState('SPEAKING');speakingUntil=Date.now()+clean.length*68;
- /* prima scelta: audio TTS reale del backend via AnalyserNode */
- VoiceOut.probeBackend().then(async ok=>{
-  if(ok&&await VoiceOut.speakBackend(clean)){
-   if(state==='SPEAKING'&&!speechSynthesis?.speaking)
-    setState(wakeOn?'LISTENING':'IDLE');
-   return}
-  speakSentenceFallback(clean)})}
-function speakSentenceFallback(clean){ /* voce di sistema: livello stimato */
- if(!window.speechSynthesis)return;
+ const generation=VoiceOut.generation;
+ VoiceOut.queue.push({text:clean,generation});
+ if(VoiceOut.playing)return;
+ VoiceOut.playing=true;
+ (async()=>{try{while(VoiceOut.queue.length){
+   const item=VoiceOut.queue.shift();
+   if(item.generation!==VoiceOut.generation)continue;
+   setState('SPEAKING');speakingUntil=Date.now()+item.text.length*68;
+   const ok=await VoiceOut.probeBackend();
+   if(item.generation!==VoiceOut.generation)continue;
+   if(ok&&await VoiceOut.speakBackend(item.text,item.generation)){
+    if(state==='SPEAKING'&&!speechSynthesis?.speaking&&!VoiceOut.queue.length)
+     setState(wakeOn?'LISTENING':'IDLE');
+    continue}
+   if(item.generation===VoiceOut.generation)
+    await speakSentenceFallback(item.text,item.generation);
+  }}finally{VoiceOut.playing=false}})()}
+function speakSentenceFallback(clean,generation=VoiceOut.generation){ /* voce di sistema: livello stimato */
+ return new Promise(resolve=>{
+ if(!window.speechSynthesis||generation!==VoiceOut.generation)return resolve(false);
  VoiceOut.mode='fallback-stimato';
- if(state==='SPEAKING')setState('SPEAKING'); /* aggiorna l'etichetta onesta */
+ if(state==='SPEAKING')setState('SPEAKING');
  const u=new SpeechSynthesisUtterance(clean);
  u.lang='it-IT';u.rate=.98;u.voice=pickVoice();
  u.volume=Math.min(1,Math.max(0,Sound.volumes.voice))*
   (Sound.mode==='silent'||Sound.muted?0:Sound.mode==='night'?.8:1);
- u.onstart=()=>VoiceOut.wordPulse();
- u.onboundary=()=>VoiceOut.wordPulse(); /* confine parola reale, niente sin */
- u.onend=u.onerror=()=>{if(state==='SPEAKING'&&!speechSynthesis.speaking)
-  setState(wakeOn?'LISTENING':'IDLE')};
- speechSynthesis.speak(u)}
+ u.onstart=()=>{VoiceOut.firstAudioAt=performance.now();VoiceOut.wordPulse()};
+ u.onboundary=()=>VoiceOut.wordPulse();
+ u.onend=u.onerror=()=>{if(state==='SPEAKING'&&!speechSynthesis.speaking&&!VoiceOut.queue.length)
+  setState(wakeOn?'LISTENING':'IDLE');resolve(generation===VoiceOut.generation)};
+ speechSynthesis.speak(u)})}
 function speak(text){if(!speakOn)return;
- speechSynthesis.cancel();
+ stopSpeaking();
  splitSentences(text).slice(0,12).forEach(speakSentence)}
-function stopSpeaking(){if(window.speechSynthesis)speechSynthesis.cancel();
+function stopSpeaking(){VoiceOut.stop();
+ if(window.speechSynthesis)speechSynthesis.cancel();
  speakingUntil=0;if(state==='SPEAKING')setState('IDLE')}
 /* ---------- voce browser: wake word, VAD silenzio, barge-in, AnalyserNode ---------- */
 let wakeOn=false,rec=null,micStream=null,analyser=null,voiceCtx=null;
 let heardFinal='',silenceTimer=null,commandMode=false,recStartedAt=0;
+let vadNoiseFloor=.012,vadLastVoiceAt=0,vadSpeechStartedAt=0,vadEndpointAt=0,vadSendAt=0;
+window.__jarvisLatencySamples=window.__jarvisLatencySamples||[];
 async function startAnalyser(){ /* livello audio REALE dal microfono */
  try{if(!micStream)micStream=await navigator.mediaDevices.getUserMedia({audio:{
    echoCancellation:true,noiseSuppression:true,autoGainControl:true}});
@@ -1156,6 +1188,12 @@ async function startAnalyser(){ /* livello audio REALE dal microfono */
    let sum=0;for(const v of data){const d=(v-128)/128;sum+=d*d}
    const rms=Math.sqrt(sum/data.length);
    audioLevel=Math.max(audioLevel*.86,Math.min(1,rms*4));
+   const nowVad=performance.now();
+   if(rms<vadNoiseFloor*1.8)vadNoiseFloor=vadNoiseFloor*.97+rms*.03;
+   const voiceThreshold=Math.max(.025,vadNoiseFloor*3.2);
+   if(commandMode&&rms>voiceThreshold){if(!vadSpeechStartedAt)vadSpeechStartedAt=nowVad;
+    vadLastVoiceAt=nowVad;clearTimeout(silenceTimer)}
+   else if(commandMode&&heardFinal.trim()&&vadLastVoiceAt)armSilenceVAD();
    /* barge-in: Andrea parla sopra JARVIS -> sintesi interrotta subito */
    if(state==='SPEAKING'&&rms>.14&&Date.now()<speakingUntil-400){
     stopSpeaking();setState('INTERRUPTED',700);
@@ -1165,11 +1203,24 @@ async function startAnalyser(){ /* livello audio REALE dal microfono */
   return true}catch(e){return false}}
 function stopAnalyser(){if(micStream){micStream.getTracks().forEach(t=>t.stop());
  micStream=null;analyser=null}}
+function requiredSilenceMs(text){const t=(text||'').trim();
+ if(/[.!?…]$/.test(t))return 380;
+ if(/[,;:]$/.test(t))return 620;
+ if(/\b(e|ma|perché|quindi|poi|se|che|di|a|con)$/i.test(t))return 900;
+ return t.length<24?520:t.length>90?430:650}
 function armSilenceVAD(){clearTimeout(silenceTimer);
- silenceTimer=setTimeout(()=>{ /* VAD: 1,2 s di silenzio dopo il parlato */
-  if(commandMode&&heardFinal.trim()){const cmd=heardFinal.trim();heardFinal='';
-   commandMode=false;contextualHologram(cmd);send(cmd,true);if(!wakeOn)stopRecognition()}
- },1200)}
+ const wait=requiredSilenceMs(heardFinal);
+ silenceTimer=setTimeout(()=>{
+  if(!commandMode||!heardFinal.trim())return;
+  const now=performance.now();
+  if(vadLastVoiceAt&&now-vadLastVoiceAt<wait){armSilenceVAD();return}
+  const cmd=heardFinal.trim();heardFinal='';commandMode=false;
+  vadEndpointAt=vadLastVoiceAt||now;vadSendAt=now;
+  window.__jarvisLastTurn={speechEndAt:vadEndpointAt,sendAt:vadSendAt,
+   endpointDelayMs:vadSendAt-vadEndpointAt,requiredSilenceMs:wait};
+  vadSpeechStartedAt=0;vadLastVoiceAt=0;
+  contextualHologram(cmd);send(cmd,true);if(!wakeOn)stopRecognition()
+ },wait)}
 function handleTranscript(finalText,interim){
  const heard=(finalText+' '+interim).trim();
  if(!commandMode){ /* in attesa della wake word «Jarvis» */
