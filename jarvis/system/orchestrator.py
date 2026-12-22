@@ -40,8 +40,8 @@ from pathlib import Path
 from typing import Any, Callable
 
 from .autonomy import (AgentMemory, DynamicPlanner, RunEventStore,
-                       SemanticVerifier, dag_waves, resolve_templates,
-                       validate_plan)
+                       SemanticVerifier, checkpoint_from_steps, dag_waves,
+                       resolve_templates, validate_plan)
 from .tools import ToolRegistry
 
 # Agente consigliato per tipo di passo (collaborazione/handoff tra agenti).
@@ -57,7 +57,9 @@ TOOL_AGENT = {
     "workspace_delete": "executive-manager",
 }
 RUN_STATUSES = ("queued", "working", "retry_wait", "awaiting_confirmation",
-                "completed", "failed", "cancelled")
+                "suspended", "completed", "failed", "cancelled")
+# Terminale vero: awaiting_confirmation/suspended NON sono completati.
+TERMINAL_RUN_STATUSES = ("completed", "failed", "cancelled")
 
 
 # --------------------------------------------------------------- auto-learning
@@ -512,6 +514,9 @@ class Orchestrator:
                 "SELECT status, COUNT(*) n FROM orch_runs GROUP BY status")}
             deliveries = c.execute("SELECT COUNT(*) n FROM orch_deliveries").fetchone()["n"]
         return {"runs_by_status": by, "deliveries": deliveries,
+                "completed": by.get("completed", 0),
+                "awaiting_confirmation": by.get("awaiting_confirmation", 0),
+                "suspended": by.get("suspended", 0),
                 "planner": "llm dinamico (schema JSON validato, DAG, replanning, "
                            "verifica semantica) se provider disponibile; "
                            "deterministico dichiarato SOLO se LLM assente",
@@ -545,7 +550,7 @@ class Orchestrator:
             cur = c.execute(
                 "UPDATE orch_runs SET status='working',lease_owner=?,lease_expires=?,"
                 "attempts=attempts+1,updated_at=? WHERE id=? AND status IN"
-                " ('queued','retry_wait','awaiting_confirmation')"
+                " ('queued','retry_wait','suspended')"
                 " AND run_at<=? AND (next_retry_at IS NULL OR next_retry_at<=?)"
                 " AND (lease_expires IS NULL OR lease_expires<?)",
                 (owner, now + self.lease_seconds, now, run_id, now, now, now))
@@ -660,6 +665,15 @@ class Orchestrator:
                         {"provider": out.get("provider", ""),
                          "model": out.get("model", ""),
                          "planner_attempts": out.get("attempts", 1)})
+            if out.get("suspended"):
+                return (None, "llm",
+                        "Quote/provider non disponibili, signore: sospendo "
+                        "l'incarico con checkpoint e lo riprendo in automatico "
+                        "quando la quota torna. Non è completato né fallito.",
+                        {"suspended": True, "queue_suggested": True,
+                         "retry_after_seconds": out.get("retry_after_seconds"),
+                         "planner_errors": out.get("errors") or [],
+                         "planner_attempts": out.get("attempts", 1)})
             return (None, "llm",
                     "Mi permetta di contraddirLa, signore: il provider LLM è "
                     "disponibile ma non ha prodotto un piano valido nemmeno "
@@ -699,11 +713,29 @@ class Orchestrator:
             return {"ok": False, "error": {"code": "not_found",
                                            "message": f"Run {run_id} inesistente.",
                                            "retryable": False}}
-        if run["status"] in ("completed", "failed", "cancelled"):
+        if run["status"] in TERMINAL_RUN_STATUSES:
             return {"ok": run["status"] == "completed", "run": self.get_run(run_id),
-                    "already_finished": True}
+                    "already_finished": True,
+                    "completed": run["status"] == "completed",
+                    "awaiting_confirmation": False}
+        if run["status"] == "awaiting_confirmation" and not confirmation_token:
+            # Mai rieseguire né completare senza il sì di Andrea.
+            return {"ok": False, "needs_confirmation": True,
+                    "completed": False, "awaiting_confirmation": True,
+                    "run": self.get_run(run_id),
+                    "note": "In attesa della sua conferma, signore: "
+                            "l'incarico non è completato."}
+        if run["status"] == "suspended" and run.get("next_retry_at") \
+                and run["next_retry_at"] > self._now() and not confirmation_token:
+            return {"ok": False, "suspended": True, "completed": False,
+                    "awaiting_confirmation": False,
+                    "retry_after_seconds": round(run["next_retry_at"] - self._now()),
+                    "run": self.get_run(run_id),
+                    "note": "Sospeso in attesa del reset quota: ripresa "
+                            "automatica pianificata, signore."}
         if run["run_at"] > self._now():
             return {"ok": True, "run": self.get_run(run_id), "scheduled": True,
+                    "completed": False, "awaiting_confirmation": False,
                     "note": "Run pianificata per il futuro: non eseguita ora."}
         owner = f"orch-{uuid.uuid4().hex[:8]}"
         if confirmation_token:
@@ -719,6 +751,42 @@ class Orchestrator:
         except Exception as exc:  # la run non resta mai appesa in working
             self._finish(run_id, False, {"ok": False, "error": str(exc)[:500]})
             return {"ok": False, "run": self.get_run(run_id)}
+
+    # ------------------------------------------------- checkpoint / ripresa
+    def checkpoint(self, run_id: str) -> dict | None:
+        """Stato/contesto/piano/risultati checkpoint di una run (per API)."""
+        run = self.get_run(run_id)
+        if run is None:
+            return None
+        cp = checkpoint_from_steps(
+            run["plan"] if isinstance(run["plan"], dict) else {}, run["steps"])
+        return {"run_id": run_id, "status": run["status"], "goal": run["goal"],
+                "agent": run["agent"], "planner": run.get("planner", ""),
+                "attempts": run["attempts"], "next_retry_at": run.get("next_retry_at"),
+                "completed": run["status"] == "completed",
+                "awaiting_confirmation": run["status"] == "awaiting_confirmation",
+                "suspended": run["status"] == "suspended",
+                "context": {"goal": run["goal"], "agent": run["agent"]},
+                **cp}
+
+    def resume(self, run_id: str, confirmation_token: str = "") -> dict:
+        """Ripresa idempotente: nodi completati mai rieseguiti; awaiting
+        solo con token di conferma; suspended solo a quota tornata."""
+        return self.execute_run(run_id, confirmation_token=confirmation_token)
+
+    def incomplete_runs(self, limit: int = 50) -> dict:
+        """Run non terminali, con awaiting/suspended separati dai completati."""
+        with self._lock, self._con() as c:
+            ids = [r["id"] for r in c.execute(
+                "SELECT id FROM orch_runs WHERE status NOT IN"
+                " ('completed','failed','cancelled')"
+                " ORDER BY created_at DESC LIMIT ?", (max(1, min(limit, 200)),))]
+        runs = [self.get_run(i, with_steps=False) for i in ids]
+        return {"runs": runs, "count": len(runs),
+                "awaiting_confirmation": [r for r in runs
+                                          if r["status"] == "awaiting_confirmation"],
+                "suspended": [r for r in runs if r["status"] == "suspended"],
+                "completed": 0}
 
     # ------------------------------------------------------------ piano -> nodi
     def _insert_nodes(self, run_id: str, agent: str, nodes: list[dict],
@@ -783,6 +851,19 @@ class Orchestrator:
             if not plan:
                 result = {"ok": False, "planner": planner, "note": note,
                           "content": note, "verified": False, **meta}
+                if meta.get("suspended"):
+                    retry_in = float(meta.get("retry_after_seconds") if meta.get("retry_after_seconds") is not None else 900)
+                    self._set_run(run_id, status="suspended", lease_owner="",
+                                  lease_expires=None,
+                                  next_retry_at=self._now() + retry_in,
+                                  result=json.dumps(result, ensure_ascii=False))
+                    self._emit(run_id, "run.suspended", agent=agent,
+                               payload={"retry_after_seconds": retry_in,
+                                        "reason": "quota/provider"})
+                    return {"ok": False, "suspended": True, "completed": False,
+                            "awaiting_confirmation": False,
+                            "retry_after_seconds": retry_in,
+                            "run": self.get_run(run_id)}
                 self._emit(run_id, "run.planning_failed", agent=agent,
                            payload={"planner": planner, "note": note[:500]})
                 self._finish(run_id, False, result)
@@ -822,6 +903,13 @@ class Orchestrator:
             steps = self.get_run(run_id)["steps"]
             # Nodi in attesa di conferma con token nuovo: tornano eseguibili.
             for s in steps:
+                if s["status"] == "suspended":
+                    with self._lock, self._con() as c:
+                        c.execute("UPDATE orch_steps SET status='pending',"
+                                  "updated_at=? WHERE id=?",
+                                  (self._now(), s["id"]))
+                        c.commit()
+                    s["status"] = "pending"
                 if s["status"] == "awaiting_confirmation" and confirmation:
                     with self._lock, self._con() as c:
                         c.execute("UPDATE orch_steps SET status='pending',"
@@ -856,6 +944,28 @@ class Orchestrator:
                             run_id, run, s, confirmation, completed),
                         wave_steps))
                 for step, outcome in zip(wave_steps, outcomes):
+                    if outcome.get("suspended") or \
+                            outcome.get("checkpoint_status") == "suspended":
+                        retry_in = float(outcome.get("retry_after_seconds") if outcome.get("retry_after_seconds") is not None else 900)
+                        self._set_run(
+                            run_id, status="suspended", lease_owner="",
+                            lease_expires=None,
+                            next_retry_at=self._now() + retry_in,
+                            result=json.dumps(
+                                {"ok": False, "suspended": True,
+                                 "retry_after_seconds": retry_in,
+                                 "note": "Sospeso per quota/provider, signore: "
+                                         "ripresa automatica al reset, nodi "
+                                         "completati in checkpoint."},
+                                ensure_ascii=False))
+                        self._emit(run_id, "run.suspended", agent=step["agent"],
+                                   node_id=step["node_id"],
+                                   payload={"retry_after_seconds": retry_in})
+                        return {"ok": False, "suspended": True,
+                                "completed": False,
+                                "awaiting_confirmation": False,
+                                "retry_after_seconds": retry_in,
+                                "run": self.get_run(run_id)}
                     if outcome.get("needs_confirmation"):
                         self._set_run(
                             run_id, status="awaiting_confirmation",
@@ -871,10 +981,10 @@ class Orchestrator:
                                    agent=step["agent"],
                                    node_id=step["node_id"],
                                    payload={"tool": step["tool"]})
-                        self._notify_finish(
-                            run_id, goal, False,
-                            "serve la sua conferma per proseguire")
+                        self._notify_approval(run_id, goal)
                         return {"ok": False, "needs_confirmation": True,
+                                "completed": False,
+                                "awaiting_confirmation": True,
                                 "confirmation": outcome.get("confirmation"),
                                 "run": self.get_run(run_id)}
                     if outcome.get("ok"):
@@ -934,6 +1044,25 @@ class Orchestrator:
                 return {"ok": False, "run": self.get_run(run_id)}
 
             if failure is None:
+                awaiting = [s for s in steps
+                            if s["status"] == "awaiting_confirmation"]
+                if awaiting and not confirmation:
+                    self._set_run(run_id, status="awaiting_confirmation",
+                                  lease_owner="", lease_expires=None)
+                    self._notify_approval(run_id, goal)
+                    return {"ok": False, "needs_confirmation": True,
+                            "completed": False, "awaiting_confirmation": True,
+                            "run": self.get_run(run_id)}
+                suspended_steps = [s for s in steps if s["status"] == "suspended"]
+                if suspended_steps:
+                    retry_in = 900.0
+                    self._set_run(run_id, status="suspended", lease_owner="",
+                                  lease_expires=None,
+                                  next_retry_at=self._now() + retry_in)
+                    return {"ok": False, "suspended": True, "completed": False,
+                            "awaiting_confirmation": False,
+                            "retry_after_seconds": retry_in,
+                            "run": self.get_run(run_id)}
                 leftover = [s for s in steps if s["status"] in
                             ("pending", "failed", "awaiting_confirmation")]
                 if leftover:
@@ -1090,6 +1219,8 @@ class Orchestrator:
                                 "error": outcome.get("error")})
         status = "completed" if outcome.get("ok") else (
             "awaiting_confirmation" if outcome.get("needs_confirmation")
+            else "suspended" if outcome.get("suspended")
+            or outcome.get("checkpoint_status") == "suspended"
             else "failed")
         with self._lock, self._con() as c:
             c.execute("UPDATE orch_steps SET status=?,result=?,updated_at=? "
@@ -1135,6 +1266,11 @@ class Orchestrator:
                     "provider": out.get("provider"), "verified": True,
                     "verification": "Risposta provider non vuota; nessuna azione eseguita."}
         return {"ok": False, "tool": "llm_reason",
+                "suspended": bool((out or {}).get("suspended")
+                                  or (out or {}).get("queue_suggested")),
+                "queue_suggested": bool((out or {}).get("queue_suggested")),
+                "retry_after_seconds": (out or {}).get("retry_after_seconds"),
+                "checkpoint_status": (out or {}).get("checkpoint_status"),
                 "error": {"code": "model_unavailable",
                           "message": (out or {}).get("error", "Provider non disponibile."),
                           "retryable": True}}
@@ -1160,7 +1296,27 @@ class Orchestrator:
                 bits.append(f"{step['tool']} completato e verificato")
         return "Fatto, signore. " + "; ".join(bits) + "."
 
+    def _notify_approval(self, run_id: str, goal: str) -> dict:
+        """Avviso approvazione: non consuma la delivery di fine lavoro."""
+        try:
+            if self.notify_fn is not None:
+                out = self.notify_fn(
+                    "JARVIS: approvazione richiesta",
+                    f"«{goal[:140]}» — serve la sua conferma per proseguire, "
+                    "signore. L'incarico non è completato.", 3)
+                return {"delivered": (out or {}).get("delivered") or {},
+                        "awaiting_confirmation": True, "completed": False}
+        except Exception as exc:
+            return {"delivered": {"in_app": False, "error": str(exc)},
+                    "awaiting_confirmation": True, "completed": False}
+        return {"delivered": {}, "awaiting_confirmation": True,
+                "completed": False}
+
     def _finish(self, run_id: str, ok: bool, result: dict) -> None:
+        current = self.get_run(run_id, with_steps=False)
+        if current and current["status"] in (
+                "awaiting_confirmation", "suspended") + TERMINAL_RUN_STATUSES:
+            return  # mai sovrascrivere attesa/sospensione/terminale
         self._set_run(run_id, status="completed" if ok else "failed",
                       lease_owner="", lease_expires=None, next_retry_at=None,
                       result=json.dumps(result, ensure_ascii=False, default=str))
@@ -1232,10 +1388,20 @@ class Orchestrator:
         now = self._now()
         with self._lock, self._con() as c:
             ids = [r["id"] for r in c.execute(
-                "SELECT id FROM orch_runs WHERE status IN ('queued','retry_wait')"
+                "SELECT id FROM orch_runs WHERE status IN"
+                " ('queued','retry_wait','suspended')"
                 " AND run_at<=? AND (next_retry_at IS NULL OR next_retry_at<=?)"
                 " ORDER BY run_at LIMIT ?", (now, now, max(1, limit)))]
-        results = [{"run": rid, "ok": self.execute_run(rid).get("ok")} for rid in ids]
+        results = []
+        for rid in ids:
+            out = self.execute_run(rid)
+            run = out.get("run") or {}
+            results.append({"run": rid, "ok": out.get("ok"),
+                            "status": run.get("status"),
+                            "completed": run.get("status") == "completed",
+                            "awaiting_confirmation":
+                                run.get("status") == "awaiting_confirmation",
+                            "suspended": run.get("status") == "suspended"})
         return {"processed": results, "recovered": recovered["recovered"]}
 
     def run_parallel(self, jobs: list[dict], max_workers: int = 4) -> dict:
@@ -1253,6 +1419,14 @@ class Orchestrator:
         results = [{"ok": o.get("ok", False), "run": o.get("run")} for o in outcomes]
         results += [{"ok": False, "error": s.get("error")} for s in submitted
                     if not s.get("ok")]
-        completed = sum(1 for r in results if r.get("ok"))
+        def _status(r):
+            return ((r.get("run") or {}).get("status") or "")
+        completed = sum(1 for r in results if _status(r) == "completed")
+        awaiting = sum(1 for r in results
+                       if _status(r) == "awaiting_confirmation")
+        suspended = sum(1 for r in results if _status(r) == "suspended")
         return {"ok": completed == len(results) and bool(results),
-                "completed": completed, "total": len(results), "results": results}
+                "completed": completed, "awaiting_confirmation": awaiting,
+                "suspended": suspended,
+                "failed": len(results) - completed - awaiting - suspended,
+                "total": len(results), "results": results}

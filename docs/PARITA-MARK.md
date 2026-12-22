@@ -55,3 +55,17 @@ curl -fsSL https://raw.githubusercontent.com/andrew14420100/JARVIS/jarvis-founda
 - VERIFICATA: planner LLM dinamico schema validato, DAG parallelo, replanning, verifica semantica boccia sbagliato non vuoto, memoria agenti provenienza/CRUD, eventi run SSE/polling, UI dorata area dedicata senza sovrapposizioni, organigramma SVG live, pannello incarichi realtime, voce streaming con misure TTS/STT reali locali. Suite 247 passed, 3 skipped.
 - IMPLEMENTATA MA DA COLLAUDARE: collaudo definitivo obiettivo libero (scripts/collaudo_definitivo.py): piano dinamico reale generato e replanning tentato, run fallita per quota provider gratuito di prova esaurita — completamento dipende da provider con quota (Groq sul server Andrea). Anteprima interattiva isolata un comando, AWS intatto.
 - BLOCCATA DA CREDENZIALI: Ehiweb/integrazioni Andrea, voce microfono Sound Blaster sul suo PC.
+
+## Ciclo 4 — continuità, intelligenza, UX (22 dicembre 2026)
+- VERIFICATA: Neural Router failover quota/timeout/lentezza/irraggiungibile,
+  checkpoint/idempotenza, sospensione e ripresa automatica, metriche e
+  priorità persistenti, sezione UI Neural Router con endpoint reale.
+- VERIFICATA: proattivo persistente briefing mattina/sera, suggerimenti
+  autonomi vs awaiting_confirmation (mai completato senza approvazione).
+- IMPLEMENTATA MA DA COLLAUDARE: personalità Lei/signore e riferimenti
+  impliciti (guida iniettata, qualità da verificare col provider di Andrea);
+  sfera neurale viva WebGL (SwiftShader, GPU/iPhone reali da confermare).
+- COLLAUDO 12 PUNTI NON SUPERATO per intero: interruzione/ripresa provider
+  reale, conversazione parallela, riavvio e memoria verificati; piano
+  dinamico sospeso per quota gratuita Kilo esaurita, dichiarato sospeso.
+- Registrazione diretta interfaccia vera in preview4/collaudo (MP4/WebM).

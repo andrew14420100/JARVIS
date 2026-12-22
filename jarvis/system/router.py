@@ -1,8 +1,8 @@
 """Neural Router autonomo: sceglie tra i modelli GGUF propri installati e li carica via llama.cpp.
 LM Studio è solo un adattatore opzionale disattivato, mai il percorso principale."""
 from __future__ import annotations
-import re, time
-from dataclasses import dataclass
+import re, threading, time
+from dataclasses import asdict, dataclass, field
 from typing import Any, Iterator
 from .inference import InferenceEngine, hardware
 from .models import CATALOG, ModelManager
@@ -26,6 +26,32 @@ _FAMILY_HINTS = {
     "conversation": ("qwen","ministral","mistral","llama"), "planning": ("qwen","ministral","glm"),
     "research": ("qwen","ministral","glm"),
 }
+
+@dataclass(slots=True)
+class LocalModelMetrics:
+    """Metriche in-memory per modello locale (persistenza: cloud.py)."""
+    model: str
+    requests: int = 0
+    successes: int = 0
+    failures: int = 0
+    total_latency_ms: float = 0.0
+    last_latency_ms: float | None = None
+    last_error: str = ""
+    def as_dict(self):
+        d = asdict(self)
+        d["avg_latency_ms"] = (round(self.total_latency_ms / self.requests, 1)
+                               if self.requests else None)
+        return d
+
+@dataclass(slots=True)
+class LocalRouterStatus:
+    available_models: list[str] = field(default_factory=list)
+    manual_model: str | None = None
+    emergency_model: str | None = None
+    last_decision: dict | None = None
+    metrics: list[dict] = field(default_factory=list)
+    lmstudio_adapter_enabled: bool = False
+    def as_dict(self): return asdict(self)
 
 @dataclass(slots=True)
 class RouteDecision:
@@ -66,36 +92,92 @@ class NeuralRouter:
         self.inference = inference or InferenceEngine(self.models, security)
         self.lmstudio_adapter_enabled = lmstudio_adapter_enabled  # opzionale, disattivato
         self.manual_model: str | None = None
+        self._metrics: dict[str, LocalModelMetrics] = {}
+        self._metrics_lock = threading.RLock()
+        self._last_decision: RouteDecision | None = None
     def available_models(self) -> list[str]:
         return [m.id for m in self.models.installed()]
-    def route(self, text: str, has_image: bool = False, models: list[str] | None = None) -> RouteDecision:
+    def route(self, text: str, has_image: bool = False, models: list[str] | None = None, emergency: bool = False) -> RouteDecision:
         task, complexity = classify(text, has_image)
+        if emergency:
+            task, complexity = "fast", 1  # emergenza: modello piccolo e rapido
         available = models if models is not None else self.available_models()
-        if self.manual_model and self.manual_model in available and not has_image:
+        if self.manual_model and self.manual_model in available and not has_image and not emergency:
             return RouteDecision(task, complexity, self.manual_model,
                                  "Selezione manuale di Andrea.", available)
         if not available:
             return RouteDecision(task, complexity, None,
                 "Nessun modello locale installato: scaricarlo dalla sezione Modelli. Nessuna risposta simulata.", [])
-        prefs = ROLE_PREFS.get(task, ROLE_PREFS["conversation"])
+        prefs = (["qwen25-05b-emergency", "qwen3-4b", "ministral-8b"]
+                 if emergency else ROLE_PREFS.get(task, ROLE_PREFS["conversation"]))
         hw = hardware(); budget = self.inference.vram_budget_gb
         by_id = {m.id: m for m in CATALOG}
-        candidates = [m for m in prefs if m in available] or available
+        candidates = [m for m in prefs if m in available] or (
+            sorted(available, key=_size_b) if emergency else available)
         # Evita modelli che da soli superano il budget se esiste alternativa.
         fitting = [m for m in candidates if by_id[m].vram_gb_est <= budget] or candidates
         best = fitting[0]
         return RouteDecision(task, complexity, best,
             f"Compito {task}, complessità {complexity}/4, budget VRAM {budget} GB, "
             f"RAM libera {hw['ram_available_gb']} GB: {best} tra i modelli propri installati.", available)
-    def chat(self, messages: list[dict], text_for_route: str = "", has_image: bool = False) -> dict:
-        decision = self.route(text_for_route or (messages[-1]["content"] if messages else ""), has_image)
+    def _record(self, model: str, ok: bool, latency_ms: float, error: str = "") -> None:
+        with self._metrics_lock:
+            m = self._metrics.setdefault(model, LocalModelMetrics(model))
+            m.requests += 1
+            m.successes += 1 if ok else 0
+            m.failures += 0 if ok else 1
+            m.total_latency_ms += latency_ms
+            m.last_latency_ms = round(latency_ms, 1)
+            m.last_error = "" if ok else str(error)[:300]
+
+    def metrics(self) -> list[dict]:
+        with self._metrics_lock:
+            return [m.as_dict() for m in self._metrics.values()]
+
+    def emergency_model(self) -> str | None:
+        available = self.available_models()
+        if not available:
+            return None
+        return self.route("", models=available, emergency=True).model
+
+    def status(self) -> dict:
+        return LocalRouterStatus(
+            available_models=self.available_models(),
+            manual_model=self.manual_model,
+            emergency_model=self.emergency_model(),
+            last_decision=self._last_decision.as_dict() if self._last_decision else None,
+            metrics=self.metrics(),
+            lmstudio_adapter_enabled=self.lmstudio_adapter_enabled).as_dict()
+
+    def chat(self, messages: list[dict], text_for_route: str = "", has_image: bool = False,
+             emergency: bool = False) -> dict:
+        decision = self.route(text_for_route or (messages[-1]["content"] if messages else ""),
+                              has_image, emergency=emergency)
+        self._last_decision = decision
         if not decision.model:
             return {"ok": False, "decision": decision.as_dict(),
+                    "error_kind": "unreachable",
                     "error": "Nessun modello locale installato, signore. Apra la sezione Modelli: JARVIS scarica e verifica il modello scelto.",
                     "catalog": self.models.catalog()}
-        out = self.inference.chat(decision.model,
-            [{"role":"system","content":PERSONA}, *messages])
-        return {**out, "decision": decision.as_dict()}
+        started = time.perf_counter()
+        try:
+            out = self.inference.chat(decision.model,
+                [{"role":"system","content":PERSONA}, *messages])
+        except Exception as exc:
+            self._record(decision.model, False,
+                         (time.perf_counter() - started) * 1000, str(exc))
+            return {"ok": False, "decision": decision.as_dict(),
+                    "error_kind": "unreachable", "error": str(exc)}
+        latency_ms = (time.perf_counter() - started) * 1000
+        self._record(decision.model, bool(out.get("ok")), latency_ms,
+                     str(out.get("error") or ""))
+        return {**out, "model": out.get("model") or decision.model,
+                "latency_ms": round(latency_ms, 1),
+                "emergency": emergency, "decision": decision.as_dict()}
+
+    def emergency_chat(self, messages: list[dict], text_for_route: str = "") -> dict:
+        """Emergenza locale: modello più piccolo/rapido installato, dichiarato."""
+        return self.chat(messages, text_for_route=text_for_route, emergency=True)
     def chat_stream(self, messages: list[dict], text_for_route: str = "") -> Iterator[dict]:
         decision = self.route(text_for_route or (messages[-1]["content"] if messages else ""))
         yield {"type": "route", "decision": decision.as_dict()}

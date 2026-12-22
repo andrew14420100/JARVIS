@@ -89,3 +89,61 @@ def test_ui_voce_streaming_e_chat_parallele():
     assert "jarvis" in UI.lower() and "wakeBtn" in UI and "micBtn" in UI
     assert "Sound Blaster" in UI  # limite microfono dichiarato in UI
     assert "newTab" in UI and "historyBtn" in UI
+
+
+def test_ui_sfera_neurale_viva_webgl():
+    # nodi su sfera, archi dinamici che si ricablano, impulsi viaggianti
+    for marker in ("nodePos", "makeArc", "arcBirth", "impA", "uFrac",
+                   "ricablaggio", "Fibonacci"):
+        assert marker in UI, marker
+    # profondità volumetrica + alone cinematografico + transizioni di stato
+    assert "profondità volumetrica" in UI and "luce cinematografica" in UI
+    assert "TARGET=" in UI and "SPEAKING" in UI and "EXECUTING" in UI
+    # reazione a voce ed eventi reali, qualità adattiva dispositivo/DPR/FPS
+    assert "corePulse" in UI and "audioLevel" in UI
+    assert "deviceMemory" in UI and "hardwareConcurrency" in UI
+    assert "Math.min(devicePixelRatio||1,1.75)" in UI and "frameMs>26" in UI
+    # nessun testo sopra la sfera: canvas nel box, didascalia separata sotto
+    assert "#gl{position:fixed" not in UI and 'id="coreCaption"' in UI
+
+
+def test_ui_neural_router_sezione_e_fallback_onesto():
+    assert "/api/system/neural-router" in UI
+    assert "/api/system/neural-router/priorities" in UI  # POST priorità
+    assert "nrSavePriorities" in UI and "prioInput" in UI
+    for label in ("Rotta attiva", "Quota", "Latenza media", "Errori",
+                  "Consumo e costi complessivi",
+                  "Cronologia dei cambi di rotta", "Priorità"):
+        assert label in UI, label
+    # endpoint assente: dichiarato, nessun numero simulato
+    assert "endpoint non ancora attivo" in UI
+    assert "non mostro numeri simulati" in UI
+
+
+def test_ui_nessuna_dicitura_tecnica_e_autorizzazioni_separate():
+    # mappa umana italiana per eventi/stati/tool
+    assert "EVENT_LABEL" in UI and "humanEvent" in UI and "humanTool" in UI
+    assert "'orchestrator.step_working':'Passo dell’incarico in corso'" in UI
+    assert "awaiting_confirmation:'In attesa di autorizzazione'" in UI
+    # i codici grezzi non vengono più stampati in interfaccia
+    # (a.state resta solo come classe CSS, mai come testo visibile)
+    assert ">${esc(e.type)}<" not in UI
+    assert ">${esc(a.state)}<" not in UI
+    assert "`${last.type}" not in UI
+    # autorizzazioni in sezione separata e distinta dagli incarichi attivi
+    assert 'class="authBox"' in UI
+    assert "In attesa di autorizzazione (" in UI
+    assert "nessuna azione sensibile parte senza consenso" in UI
+
+
+def test_ui_pannello_incarichi_ridimensionabile_e_dettaglio():
+    assert 'id="railGrip"' in UI and "jarvis_rail_w" in UI  # trascinabile
+    assert "railCollapse" in UI and "jarvis_rail_collapsed" in UI
+    assert 'id="railToggle"' in UI and 'id="railScrim"' in UI  # cassetto tablet/iPhone
+    assert "toggleRun" in UI and "runDetail" in UI
+    for label in ("Avanzamento", "Deleghe tra agenti", "Documenti e collegamenti",
+                  "Autorizzazione richiesta"):
+        assert label in UI, label
+    # responsive: 4K, tablet (cassetto <=1380), iPhone
+    assert "min-width:2200px" in UI and "max-width:1380px" in UI
+    assert "max-width:760px" in UI

@@ -31,6 +31,7 @@ Componenti:
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import sqlite3
@@ -363,6 +364,41 @@ def _steps_to_plan(raw: dict) -> dict:
                                                       "producono il risultato richiesto."}]}}
 
 
+def idempotency_key_for(run_id: str, node_id: str, args: dict | None = None) -> str:
+    """Chiave stabile run+nodo+args: la ripresa non duplica l'effetto."""
+    digest = hashlib.sha256(json.dumps(
+        args or {}, ensure_ascii=False, sort_keys=True, default=str
+    ).encode()).hexdigest()[:12]
+    return f"{run_id}:{node_id}:{digest}"
+
+
+def checkpoint_from_steps(plan: dict | None, steps: list[dict]) -> dict:
+    """Checkpoint stato/piano/risultati da nodi persistiti.
+
+    `completed`, `awaiting_confirmation`, `suspended`, `failed`, `pending`
+    sono insiemi separati: un nodo in attesa non conta mai come completato.
+    """
+    groups: dict[str, list[dict]] = {k: [] for k in (
+        "completed", "awaiting_confirmation", "suspended", "failed",
+        "pending", "working", "replanned")}
+    for step in steps or []:
+        status = step.get("status", "pending")
+        groups.setdefault(status, []).append({
+            "node_id": step.get("node_id"), "tool": step.get("tool"),
+            "agent": step.get("agent"), "status": status,
+            "result": step.get("result")})
+    return {"plan": plan or {}, "groups": groups,
+            "completed_ids": [x["node_id"] for x in groups["completed"]],
+            "results": {x["node_id"]: x["result"] for x in groups["completed"]},
+            "awaiting_confirmation_ids":
+                [x["node_id"] for x in groups["awaiting_confirmation"]],
+            "suspended_ids": [x["node_id"] for x in groups["suspended"]],
+            "is_complete": bool(steps) and all(
+                x.get("status") in ("completed", "replanned") for x in steps),
+            "needs_confirmation": bool(groups["awaiting_confirmation"]),
+            "is_suspended": bool(groups["suspended"])}
+
+
 def dag_waves(nodes: list[dict], completed_ids: set[str]) -> list[list[dict]]:
     """Ondate eseguibili in parallelo rispettando le dipendenze."""
     done = set(completed_ids)
@@ -493,7 +529,14 @@ class DynamicPlanner:
                 return {"ok": False, "planner": "llm", "attempts": attempt + 1,
                         "errors": [f"Provider LLM non raggiungibile: {exc}"]}
             if not out or not out.get("ok"):
+                suspended = bool((out or {}).get("suspended")
+                                 or (out or {}).get("queue_suggested"))
                 return {"ok": False, "planner": "llm", "attempts": attempt + 1,
+                        "suspended": suspended,
+                        "queue_suggested": suspended,
+                        "retry_after_seconds": (out or {}).get("retry_after_seconds"),
+                        "checkpoint_status": (out or {}).get("checkpoint_status"),
+                        "idempotency_key": (out or {}).get("idempotency_key"),
                         "errors": [f"Provider LLM: {(out or {}).get('error', 'nessuna risposta')}"]}
             provider, model = out.get("provider", ""), out.get("model", "")
             raw = extract_json(out.get("content", ""))
@@ -627,7 +670,19 @@ class SemanticVerifier:
         for n in node_outcomes:
             out = n.get("outcome") or {}
             label = f"{n.get('node_id')}:{n.get('tool') or 'reason'}"
-            ok = bool(out.get("ok")) and out.get("verified", True) is not False
+            awaiting = bool(out.get("needs_confirmation")
+                            or out.get("status") == "awaiting_confirmation"
+                            or out.get("checkpoint_status") == "awaiting_confirmation")
+            suspended = bool(out.get("suspended")
+                             or out.get("checkpoint_status") == "suspended")
+            ok = bool(out.get("ok")) and out.get("verified", True) is not False \
+                and not awaiting and not suspended
+            if awaiting:
+                failures.append(f"Nodo {label} in attesa di conferma: "
+                                "non è completato.")
+            if suspended:
+                failures.append(f"Nodo {label} sospeso (quota/provider): "
+                                "non è completato.")
             # Risultato non vuoto in senso sostanziale (non solo ok=True).
             payload = {k: v for k, v in out.items()
                        if k not in ("ok", "tool", "duration_ms", "verified",

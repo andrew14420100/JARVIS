@@ -92,8 +92,68 @@ white-space:pre-wrap;background:#14100a;border:1px solid var(--line);word-break:
 margin-bottom:4px}
 .msg .meta{font-size:11px;color:#9a8c6c;margin-top:7px}
 /* ---------------- rail incarichi tempo reale ---------------- */
-#rail{width:356px;flex:0 0 auto;border-left:1px solid var(--line);background:#0a0805;
-display:flex;flex-direction:column;min-height:0}
+#rail{width:var(--railW,372px);flex:0 0 auto;border-left:1px solid var(--line);background:#0a0805;
+display:flex;flex-direction:column;min-height:0;position:relative;transition:margin .32s ease}
+#rail.collapsed{margin-right:calc(-1 * var(--railW,372px))}
+#railGrip{position:absolute;left:-5px;top:0;bottom:0;width:10px;cursor:col-resize;z-index:6;
+touch-action:none}
+#railGrip:hover,#railGrip.drag{background:linear-gradient(90deg,transparent,rgba(232,179,75,.35),transparent)}
+#railHead .railBtns{display:flex;gap:6px;align-items:center}
+#railHead button{background:none;border:1px solid var(--line);color:var(--mut);
+border-radius:8px;padding:3px 9px;cursor:pointer;font-size:11.5px}
+#railHead button:hover{color:#fff;border-color:rgba(232,179,75,.55)}
+.authBox{border:1px solid rgba(255,196,107,.65);background:rgba(255,157,46,.08);
+border-radius:14px;padding:12px;margin-bottom:12px}
+.authBox .railSec{color:var(--warn);margin-top:0}
+.runDetail{margin-top:10px;border-top:1px dashed rgba(232,179,75,.22);padding-top:9px;
+font-size:12.5px;line-height:1.55;color:#e6d9ba;cursor:default}
+.runDetail h4{margin:10px 0 4px;font-size:10.5px;letter-spacing:.2em;text-transform:uppercase;
+color:var(--gold2);font-weight:500}
+.runDetail h4:first-child{margin-top:0}
+.stepRow{display:flex;gap:8px;padding:4px 0;align-items:baseline}
+.stepRow .sd{width:8px;height:8px;border-radius:50%;background:#5c5138;flex:0 0 auto;
+position:relative;top:1px}
+.stepRow.working .sd{background:var(--amber);box-shadow:0 0 8px var(--amber);animation:pulse 1.4s infinite}
+.stepRow.completed .sd{background:var(--ok)}
+.stepRow.failed .sd,.stepRow.error .sd{background:var(--err)}
+.stepRow.awaiting_confirmation .sd{background:var(--warn);box-shadow:0 0 8px var(--warn)}
+.stepRow .sg{flex:1;min-width:0}
+.stepRow .ss{font-size:11px;color:var(--mut);white-space:nowrap}
+.docRow{display:flex;gap:8px;align-items:center;padding:3px 0;word-break:break-all}
+.docRow a{color:var(--gold2)}
+.errTxt{color:#ffb3a8}
+.expandHint{font-size:11px;color:#9a8c6c;margin-top:7px}
+/* Neural Router */
+.nrHead{display:flex;gap:12px;flex-wrap:wrap;align-items:center;margin-bottom:14px}
+.nrActive{flex:1;min-width:240px;background:linear-gradient(135deg,#241a0d,#14100a);
+border:1px solid rgba(232,179,75,.5);border-radius:15px;padding:15px 17px}
+.nrActive .big{font-size:19px;color:#fff;font-weight:300;letter-spacing:.03em}
+.nrGrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(315px,1fr));gap:12px}
+.nrCard{background:var(--card);border:1px solid rgba(232,179,75,.16);border-radius:15px;padding:16px}
+.nrCard.active{border-color:var(--gold);box-shadow:0 0 0 1px var(--gold) inset,
+0 0 34px rgba(232,179,75,.12)}
+.nrCard h4{margin:0 0 3px;font-size:16px;font-weight:500;color:#fff;display:flex;
+justify-content:space-between;gap:10px;align-items:center}
+.nrKv{display:grid;grid-template-columns:auto 1fr;gap:3px 14px;font-size:12.5px;
+color:#c9bb99;margin-top:9px;line-height:1.5}
+.nrKv b{color:#f0e6cf;font-weight:500;text-align:right;word-break:break-word}
+.quotaBar{height:7px;border-radius:99px;background:#2a2113;overflow:hidden;margin:8px 0 3px}
+.quotaBar i{display:block;height:100%;border-radius:99px;
+background:linear-gradient(90deg,var(--amber),var(--gold2));transition:width .6s ease}
+.quotaBar.hot i{background:linear-gradient(90deg,#ff7a6b,var(--warn))}
+.prioRow{display:flex;gap:7px;align-items:center;margin-top:12px;flex-wrap:wrap}
+.prioRow label{font-size:12px;color:var(--mut)}
+.prioRow input{width:64px;background:#0a0805;border:1px solid rgba(232,179,75,.35);
+border-radius:9px;color:#ffeec4;padding:7px 9px;font:inherit;font-size:14px;text-align:center}
+.prioRow button{background:#1a1409;border:1px solid var(--line);color:var(--gold2);
+border-radius:9px;width:34px;height:34px;cursor:pointer;font-size:15px}
+.prioRow button:hover{border-color:rgba(232,179,75,.6)}
+.nrHist{font-size:12.5px;color:#c9bb99;line-height:1.6}
+.nrHist .hRow{padding:6px 2px;border-bottom:1px dashed rgba(232,179,75,.12)}
+.nrHist b{color:var(--gold2);font-weight:500}
+.nrMissing{border:1px dashed rgba(255,196,107,.55);background:rgba(255,157,46,.06);
+border-radius:15px;padding:18px;line-height:1.65;font-size:13.5px;color:#e6d9ba}
+#railScrim{display:none}
 #railHead{padding:15px 16px 10px;border-bottom:1px solid var(--line)}
 #railHead h3{margin:0;font-size:12px;letter-spacing:.24em;text-transform:uppercase;
 color:var(--gold2);font-weight:500;display:flex;justify-content:space-between;align-items:center}
@@ -229,10 +289,21 @@ max-height:62vh;overflow-y:auto;box-shadow:0 24px 70px rgba(0,0,0,.7)}
 @media(min-width:2200px){#side{width:344px}.nav{font-size:17px;padding:9px 12px}
  .logo{font-size:27px}#coreBox{max-width:1420px;height:min(58vh,900px)}
  #coreCaption{max-width:1420px;font-size:14px}#chat{max-width:1120px}
- .msg{font-size:17.5px}#rail{width:470px}#composerBox{width:min(1200px,100%)}
+ .msg{font-size:17.5px}#composerBox{width:min(1200px,100%)}
  #chatText{font-size:18px}#greet{font-size:58px}#sub{font-size:17px;max-width:900px}
- .panel{max-width:1600px}.runCard .goal{font-size:15px}}
-@media(max-width:1380px){#rail{display:none}}
+ .panel{max-width:1600px}.runCard .goal{font-size:15px}
+ #rail{width:var(--railW,480px)}#rail.collapsed{margin-right:calc(-1 * var(--railW,480px))}
+ .nrGrid{grid-template-columns:repeat(auto-fill,minmax(420px,1fr))}}
+@media(max-width:1380px){
+ /* tablet/iPhone: pannello incarichi a cassetto sopra il contenuto */
+ #rail{position:fixed;top:0;right:0;bottom:0;z-index:38;width:min(var(--railW,372px),92vw);
+  box-shadow:-30px 0 80px rgba(0,0,0,.65);margin-right:calc(-1 * min(var(--railW,372px),92vw))}
+ #rail.open{margin-right:0}
+ #rail.collapsed{margin-right:calc(-1 * min(var(--railW,372px),92vw))}
+ #railGrip{display:none}
+ #railScrim{display:block;position:fixed;inset:0;background:rgba(0,0,0,.55);z-index:37;
+  opacity:0;pointer-events:none;transition:opacity .3s}
+ #railScrim.on{opacity:1;pointer-events:auto}}
 @media(max-width:1024px){#counters{display:none}.chip .chipLabel{display:none}}
 /* mobile dedicato */
 @media(max-width:760px){
@@ -248,7 +319,8 @@ max-height:62vh;overflow-y:auto;box-shadow:0 24px 70px rgba(0,0,0,.7)}
  .msg{max-width:96%;font-size:14.5px}.panel{padding:15px;border-radius:15px}
  #composer{padding:6px 10px calc(10px + env(safe-area-inset-bottom))}
  #modelChip{display:none}.tab{max-width:148px}
- .grid{grid-template-columns:1fr}
+ .grid{grid-template-columns:1fr}.nrGrid{grid-template-columns:1fr}
+ .nrKv{grid-template-columns:auto 1fr}.topBtn{font-size:12.5px}
  #orgSvg{min-width:0}
  .nav{padding:10px;font-size:15px}
 }
@@ -271,6 +343,8 @@ max-height:62vh;overflow-y:auto;box-shadow:0 24px 70px rgba(0,0,0,.7)}
    <div id="tabs" role="tablist"></div>
    <button class="topBtn" id="newTabBtn" title="Nuova chat parallela">＋</button>
    <button class="topBtn" id="historyBtn">Storico</button>
+   <button class="topBtn" id="railToggle" title="Mostra o nascondi il pannello incarichi"
+    aria-label="Pannello incarichi">Incarichi</button>
    <div id="counters"></div>
   </div>
   <div id="work">
@@ -285,8 +359,12 @@ max-height:62vh;overflow-y:auto;box-shadow:0 24px 70px rgba(0,0,0,.7)}
     </div>
     <div id="content"></div>
    </div>
+   <div id="railScrim"></div>
    <aside id="rail" aria-label="Incarichi in tempo reale">
-    <div id="railHead"><h3>Incarichi · tempo reale <span class="live" id="railLive">● LIVE</span></h3></div>
+    <div id="railGrip" title="Trascina per ridimensionare · doppio clic per ripristinare"></div>
+    <div id="railHead"><h3>Incarichi · tempo reale
+     <span class="railBtns"><span class="live" id="railLive">● LIVE</span>
+     <button id="railCollapse" title="Comprimi il pannello">Comprimi</button></span></h3></div>
     <div id="railBody"><div class="empty">Carico incarichi, agenti ed eventi reali…</div></div>
    </aside>
   </div>
@@ -652,7 +730,8 @@ const ICONS={jarvis:'M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8z',
  'server-cloud':'M6 18a4 4 0 01-.6-7.9A6 6 0 0117.3 8 4.5 4.5 0 0118 18z',
  integrazioni:'M9 3v6M15 3v6M6 9h12v3a6 6 0 01-12 0zM12 18v3',
  sicurezza:'M12 3l7 3v6c0 4.5-3 7.5-7 9-4-1.5-7-4.5-7-9V6z',
- impostazioni:'M12 9a3 3 0 100 6 3 3 0 000-6zM12 3v3M12 18v3M3 12h3M18 12h3M5.6 5.6l2.1 2.1M16.3 16.3l2.1 2.1M18.4 5.6l-2.1 2.1M7.7 16.3l-2.1 2.1'};
+ impostazioni:'M12 9a3 3 0 100 6 3 3 0 000-6zM12 3v3M12 18v3M3 12h3M18 12h3M5.6 5.6l2.1 2.1M16.3 16.3l2.1 2.1M18.4 5.6l-2.1 2.1M7.7 16.3l-2.1 2.1',
+ 'neural-router':'M12 12a2.4 2.4 0 100-4.8A2.4 2.4 0 0012 12zM12 12v9M12 12L5 6M12 12l7-6M5 6a2 2 0 100-4 2 2 0 000 4zM19 6a2 2 0 100-4 2 2 0 000 4zM12 21a2 2 0 100-4 2 2 0 000 4z'};
 const icon=s=>`<svg viewBox="0 0 24 24" fill="none" stroke="currentColor"
  stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
  <path d="${ICONS[s]||ICONS.jarvis}"/></svg>`;
@@ -660,14 +739,16 @@ const GROUPS=[['Principale',['jarvis','voce','ufficio','organigramma','memoria',
   'auto-learning','note']],
  ['Pannelli',['progetti','attivita','automazioni','consegne','comunicazioni',
   'calendario','contatti','finanze','documenti']],
- ['Sistema',['computer','server-cloud','integrazioni','sicurezza','impostazioni']]];
+ ['Sistema',['neural-router','computer','server-cloud','integrazioni','sicurezza','impostazioni']]];
 const GENERIC=['note','progetti','attivita','automazioni','comunicazioni',
  'calendario','contatti','finanze','documenti'];
 async function loadNav(){
  const [{sections},st]=await Promise.all([
   api('/api/system/workspace/sections'),apiOptional('/api/system/status')]);
  sectionsCache=sections;
- const bySlug=Object.fromEntries(sections.map(s=>[s.slug,s]));
+ if(!sections.some(x=>x.slug==='neural-router'))
+  sectionsCache=[...sections,{slug:'neural-router',label:'Neural Router',records:0}];
+ const bySlug=Object.fromEntries(sectionsCache.map(s=>[s.slug,s]));
  $('nav').innerHTML=GROUPS.map(([g,slugs])=>
   `<div class="navGroup">${g}</div>`+slugs.filter(s=>bySlug[s]).map(s=>{
    const it=bySlug[s],hot=s==='auto-learning'||s==='consegne';
@@ -708,6 +789,7 @@ async function show(s){section=s;$('content').innerHTML='';
   if(s==='organigramma')return organigramma();
   if(s==='memoria')return memoria();
   if(s==='auto-learning')return learning();
+  if(s==='neural-router')return neuralRouter();
   if(s==='integrazioni')return integrazioni();
   if(s==='voce')return voce();
   if(s==='computer'||s==='server-cloud')return sistemi(s);
@@ -716,9 +798,67 @@ async function show(s){section=s;$('content').innerHTML='';
  }catch(e){setState('ERROR');panel(label,'',`<p class="small">${esc(e.message)}</p>`)}}
 /* ---------- tempo reale: runs, agenti, eventi (polling API esistenti) ---------- */
 const live={runs:[],agents:[],events:[],details:{},ok:false,seenEvents:new Set()};
-const RUN_LABEL={queued:'in coda',working:'al lavoro',completed:'completato',
- failed:'fallito',error:'errore',needs_confirmation:'attende conferma',
- waiting_confirmation:'attende conferma',cancelled:'annullato'};
+/* Mappa umana italiana: in interfaccia non compaiono mai codici tecnici
+   (orchestrator.step_working, awaiting_confirmation, nomi tool grezzi…). */
+const RUN_LABEL={queued:'In coda',working:'Al lavoro',completed:'Completato',
+ failed:'Non riuscito',error:'Errore',needs_confirmation:'In attesa di autorizzazione',
+ waiting_confirmation:'In attesa di autorizzazione',
+ awaiting_confirmation:'In attesa di autorizzazione',
+ retry_wait:'In attesa di un nuovo tentativo',cancelled:'Annullato',
+ pending:'Da iniziare',running:'Al lavoro',done:'Completato',ok:'Completato',
+ replanned:'Ripianificato',skipped:'Saltato',suspended:'Sospeso'};
+const AGENT_LABEL={ready:'Pronto',working:'Al lavoro',error:'Errore',
+ suspended:'Sospeso',idle:'In attesa',offline:'Non collegato'};
+const EVENT_LABEL={
+ 'core.started':'Sistema avviato','core.state':'Stato del sistema cambiato',
+ 'mic.toggle':'Microfono attivato o disattivato',
+ 'orchestrator.recovered':'Incarichi recuperati dopo il riavvio',
+ 'proactive.notice':'Avviso proattivo',
+ 'agent.task.started':'Un agente ha iniziato un incarico',
+ 'agent.task.finished':'Un agente ha terminato un incarico',
+ 'run.queued':'Incarico messo in coda','run.started':'Incarico iniziato',
+ 'run.planning':'Pianificazione dell’incarico in corso',
+ 'run.planning_failed':'Pianificazione non riuscita',
+ 'run.parallel_wave':'Agenti al lavoro in parallelo',
+ 'run.retry_wait':'Nuovo tentativo programmato',
+ 'run.completed':'Incarico completato','run.failed':'Incarico non riuscito',
+ 'node.started':'Passo dell’incarico iniziato',
+ 'step.started':'Passo dell’incarico iniziato',
+ 'step.working':'Passo dell’incarico in corso',
+ 'step.completed':'Passo dell’incarico completato',
+ 'step.failed':'Passo dell’incarico non riuscito',
+ 'orchestrator.step_working':'Passo dell’incarico in corso',
+ 'orchestrator.step_completed':'Passo dell’incarico completato',
+ 'orchestrator.step_failed':'Passo dell’incarico non riuscito',
+ 'orchestrator.run_started':'Incarico iniziato',
+ 'orchestrator.run_completed':'Incarico completato',
+ 'orchestrator.run_failed':'Incarico non riuscito',
+ 'tool.started':'Strumento in uso','tool.finished':'Strumento terminato',
+ 'tool.failed':'Strumento non riuscito',
+ 'memory.learned':'Nuova informazione memorizzata',
+ 'eventbus.handler_error':'Errore interno di un gestore eventi',
+ 'stream.end':'Flusso eventi terminato'};
+const TOOL_LABEL={web_search:'ricerca sul web',web_fetch:'lettura di una pagina web',
+ memory_search:'ricerca nella memoria',memory_store:'salvataggio in memoria',
+ github_repo:'lettura del repository GitHub',github_issues:'questioni GitHub',
+ code_run:'esecuzione di codice',file_write:'scrittura di un file',
+ file_read:'lettura di un file',task_create:'creazione di un’attività',
+ calendar_create:'creazione di un evento in calendario',
+ notify:'invio di una notifica',workspace_create:'creazione di un record',
+ workspace_update:'aggiornamento di un record',
+ workspace_list:'elenco dei record',workspace_search:'ricerca nei record',
+ workspace_delete:'eliminazione di un record'};
+function humanize(code){ /* ripiego onesto: parole leggibili, mai il codice grezzo */
+ if(code==null||code==='')return'';
+ const words=String(code).replace(/[_.\-]+/g,' ').trim();
+ return words.charAt(0).toUpperCase()+words.slice(1)}
+const humanRun=st=>RUN_LABEL[st]||humanize(st);
+const humanAgent=st=>AGENT_LABEL[st]||humanize(st);
+const humanEvent=t=>EVENT_LABEL[t]||humanize(t);
+const humanTool=t=>TOOL_LABEL[t]||humanize(t).toLowerCase();
+function agentName(key){const a=live.agents.find(x=>
+ x.slug===key||x.legacy_key===key||x.name===key);
+ return a?a.name:humanize(key)}
 function fmtWhen(ts){if(!ts)return'';const d=new Date(ts*1000),now=new Date();
  const hm=d.toLocaleTimeString('it-IT',{hour:'2-digit',minute:'2-digit'});
  return d.toDateString()===now.toDateString()?hm:
@@ -729,51 +869,126 @@ function runProgress(r){const d=live.details[r.id];
   return {pct:Math.round(done/d.steps.length*100),
    txt:`${done}/${d.steps.length} passi`}}
  if(r.status==='completed')return {pct:100,txt:'completato'};
- if(r.status==='working')return {pct:45,txt:'in esecuzione (passi non ancora esposti)'};
- return {pct:0,txt:RUN_LABEL[r.status]||r.status}}
+ if(r.status==='awaiting_confirmation')
+  return {pct:Math.max(10,pctSoFar(d)),txt:'fermo in attesa della Sua autorizzazione'};
+ if(r.status==='working')return {pct:45,txt:'in esecuzione'};
+ return {pct:0,txt:humanRun(r.status).toLowerCase()}}
+function pctSoFar(d){if(!d||!d.steps||!d.steps.length)return 0;
+ return Math.round(d.steps.filter(x=>['completed','done','ok'].includes(x.status))
+  .length/d.steps.length*100)}
 function runTools(r){const d=live.details[r.id];if(!d||!d.steps)return'';
  const tools=[...new Set(d.steps.map(x=>x.tool).filter(Boolean))];
- return tools.length?'Strumenti: '+tools.join(', '):''}
+ return tools.length?'Strumenti: '+tools.map(humanTool).join(', '):''}
+const expandedRuns=new Set();
+function runDocs(r){const d=live.details[r.id];const docs=[];
+ const grab=(v,label)=>{if(!v)return;
+  if(typeof v==='string'){const urls=v.match(/https?:\/\/[^\s"')]+/g)||[];
+   urls.forEach(u=>docs.push({title:u,url:u}));
+   if(/\.(pdf|docx?|xlsx?|pptx?|md|txt|png|jpe?g|zip)$/i.test(v.trim()))
+    docs.push({title:v.trim(),url:''});return}
+  if(Array.isArray(v))return v.forEach(x=>grab(x,label));
+  if(typeof v==='object'){
+   ['documents','documenti','files','file','artifacts','attachments','allegati','links']
+    .forEach(k=>grab(v[k],k));
+   if(v.url||v.path||v.name)docs.push({title:v.title||v.name||v.path||v.url,
+    url:v.url||''})}};
+ if(d){grab(d.result);grab(d.documents);grab(d.files);grab(d.artifacts);
+  (d.steps||[]).forEach(st=>grab(st.result))}
+ const seen=new Set();return docs.filter(x=>x.title&&!seen.has(x.title)&&seen.add(x.title)).slice(0,8)}
+function runDetail(r){const d=live.details[r.id];
+ if(!d)return '<div class="runDetail">Dettaglio in caricamento…</div>';
+ const steps=d.steps||[],docs=runDocs(r);
+ const errs=steps.filter(x=>['failed','error'].includes(x.status));
+ const auth=steps.filter(x=>x.status==='awaiting_confirmation');
+ const res=d.result?(typeof d.result==='string'?d.result:
+  d.result.content||d.result.summary||d.result.error||''):'';
+ const deleghe=(d.messages||[]).slice(-4);
+ return `<div class="runDetail" onclick="event.stopPropagation()">
+  <h4>Avanzamento</h4>
+  ${steps.length?steps.map((st,i)=>`<div class="stepRow ${esc(st.status)}">
+    <span class="sd"></span><span class="sg">${i+1}. ${esc(String(
+     st.goal||st.title||st.description||humanTool(st.tool)||'Passo').slice(0,150))}
+    ${st.agent?`<br><span style="color:var(--mut)">${esc(agentName(st.agent))}${
+     st.tool?' · '+esc(humanTool(st.tool)):''}</span>`:''}</span>
+    <span class="ss">${esc(humanRun(st.status))}</span></div>`).join('')
+   :'<div>Passi non ancora pianificati.</div>'}
+  ${deleghe.length?`<h4>Deleghe tra agenti</h4>`+deleghe.map(m=>
+   `<div>⇄ ${esc(agentName(m.from_agent))} → ${esc(agentName(m.to_agent))}: ${
+    esc(String(m.body||'').slice(0,160))}</div>`).join(''):''}
+  ${res?`<h4>${r.status==='completed'?'Risultato':'Esito finora'}</h4>
+   <div>${esc(String(res).slice(0,700))}</div>`:''}
+  ${docs.length?`<h4>Documenti e collegamenti</h4>`+docs.map(x=>
+   `<div class="docRow">📄 ${x.url?`<a href="${esc(x.url)}" target="_blank" rel="noopener">${
+     esc(x.title)}</a>`:esc(x.title)}</div>`).join(''):''}
+  ${errs.length?`<h4>Errori</h4>`+errs.map(st=>`<div class="errTxt">◆ ${
+   esc(String(st.goal||humanTool(st.tool)||'Passo').slice(0,110))}${
+   st.result&&st.result.error?' — '+esc(String(st.result.error).slice(0,200)):''}</div>`).join(''):''}
+  ${(r.status==='awaiting_confirmation'||auth.length)?`<h4>Autorizzazione richiesta</h4>
+   <div>Questo incarico è fermo in attesa della Sua autorizzazione, signore: nessuna
+   azione sensibile viene eseguita senza il Suo consenso.
+   ${auth.length?'Passo in attesa: '+esc(String(auth[0].goal||humanTool(auth[0].tool)||'').slice(0,140))+'.':''}</div>
+   <div class="row"><button class="act" onclick="show('consegne')">Apri le consegne da decidere</button></div>`:''}
+ </div>`}
+function toggleRun(id){expandedRuns.has(id)?expandedRuns.delete(id):expandedRuns.add(id);
+ renderRail();if(section==='ufficio')renderUfficioBody();
+ if(expandedRuns.has(id)&&!live.details[id])
+  apiOptional('/api/system/orchestrator/runs/'+encodeURIComponent(id))
+   .then(d=>{if(d){live.details[id]=d;renderRail();
+    if(section==='ufficio')renderUfficioBody()}})}
+window.toggleRun=toggleRun;
 function runCard(r){const p=runProgress(r),d=live.details[r.id];
- const res=d&&d.result?(typeof d.result==='string'?d.result:
-  d.result.content||d.result.summary||JSON.stringify(d.result)):'';
+ const open=expandedRuns.has(r.id);
  const deleghe=d&&d.messages?d.messages.slice(-2).map(m=>
-  `${m.from_agent} → ${m.to_agent}: ${String(m.body||'').slice(0,90)}`):[];
- return `<div class="runCard" onclick="show('ufficio')" title="Apri la Sala agenti">
+  `${agentName(m.from_agent)} → ${agentName(m.to_agent)}: ${String(m.body||'').slice(0,90)}`):[];
+ return `<div class="runCard" onclick="toggleRun('${esc(r.id)}')"
+   title="Tocca per ${open?'chiudere':'aprire'} il dettaglio dell’incarico">
   <div class="goal">${esc(String(r.goal||'').slice(0,140))}</div>
   <div class="meta"><span class="pill ${r.status==='completed'?'ok':
-   ['failed','error'].includes(r.status)?'err':r.status==='working'?'warn':''}">
-   ${esc(RUN_LABEL[r.status]||r.status)}</span>
-   ${esc(r.agent||'')} · ${fmtWhen(r.updated_at||r.created_at)} · ${p.txt}</div>
+   ['failed','error'].includes(r.status)?'err':
+   r.status==='awaiting_confirmation'?'warn':r.status==='working'?'warn':''}">
+   ${esc(humanRun(r.status))}</span>
+   ${esc(agentName(r.agent))} · ${fmtWhen(r.updated_at||r.created_at)} · ${p.txt}</div>
   <div class="bar"><i style="width:${p.pct}%"></i></div>
   ${runTools(r)?`<div class="meta">${esc(runTools(r))}</div>`:''}
-  ${deleghe.map(x=>`<div class="meta">⇄ ${esc(x)}</div>`).join('')}
-  ${res?`<div class="meta">${r.status==='completed'?'Risultato':'Dettaglio'}: ${
-   esc(String(res).slice(0,160))}</div>`:''}</div>`}
+  ${!open&&deleghe.length?deleghe.map(x=>`<div class="meta">⇄ ${esc(x)}</div>`).join(''):''}
+  ${open?runDetail(r):'<div class="expandHint">Tocca per avanzamento, agenti, risultato, documenti ed errori ▾</div>'}
+ </div>`}
 function renderRail(){
  const working=live.agents.filter(a=>a.state==='working');
- const active=live.runs.filter(r=>['working','queued'].includes(r.status));
- const recent=live.runs.slice(0,5);
+ const active=live.runs.filter(r=>['working','queued','retry_wait'].includes(r.status));
+ const awaiting=live.runs.filter(r=>r.status==='awaiting_confirmation');
+ const others=live.runs.filter(r=>r.status!=='awaiting_confirmation').slice(0,6);
  $('railBody').innerHTML=
+  (awaiting.length?`<div class="authBox"><div class="railSec">
+    In attesa di autorizzazione (${awaiting.length})</div>
+    <div class="empty" style="padding:0 2px 8px">Fermi finché Lei non decide, signore:
+    nessuna azione sensibile parte senza consenso.</div>
+    ${awaiting.map(runCard).join('')}</div>`:'')+
   `<div class="railSec">Incarichi (${active.length} attivi)</div>`+
-  (recent.length?recent.map(runCard).join('')
-   :'<div class="empty">Nessun incarico registrato, signore. Assegni un obiettivo dalla Sala agenti o dall’organigramma.</div>')+
+  (others.length?others.map(runCard).join('')
+   :awaiting.length?'':'<div class="empty">Nessun incarico registrato, signore. Assegni un obiettivo dalla Sala agenti o dall’organigramma.</div>')+
   `<div class="railSec">Agenti (${working.length} al lavoro su ${live.agents.length})</div>`+
   (live.agents.length?live.agents.map(a=>
    `<div class="agentRow ${esc(a.state)}"><span class="dot"></span>
-    <span class="nm">${esc(a.name)}</span><span class="st">${esc(a.state)}</span></div>`).join('')
+    <span class="nm">${esc(a.name)}</span><span class="st">${esc(humanAgent(a.state))}</span></div>`).join('')
    :'<div class="empty">Organigramma non disponibile.</div>')+
   `<div class="railSec">Eventi recenti</div>`+
   (live.events.length?live.events.slice(-8).reverse().map(e=>
-   `<div class="evRow"><b>${esc(e.type)}</b> ${esc(eventText(e))}
+   `<div class="evRow"><b>${esc(humanEvent(e.type))}</b> ${esc(eventText(e))}
     <span class="when">${fmtWhen(e.ts)}</span></div>`).join('')
    :'<div class="empty">Nessun evento ancora.</div>');
  $('counters').textContent=live.ok?
-  `${working.length} agenti al lavoro · ${active.length} incarichi attivi · ${live.events.length} eventi`:'';
+  `${working.length} agenti al lavoro · ${active.length} incarichi attivi${
+   awaiting.length?' · '+awaiting.length+' in attesa di autorizzazione':''} · ${live.events.length} eventi`:'';
  $('railLive').textContent=live.ok?'● LIVE':'● NON COLLEGATO';
  $('railLive').classList.toggle('off',!live.ok)}
 function eventText(e){const p=e.payload||{};
- return String(p.goal||p.message||p.detail||p.error||p.status||p.agent||'').slice(0,90)}
+ const raw=p.goal||p.message||p.detail||p.error||'';
+ if(raw)return String(raw).slice(0,90);
+ if(p.agent)return agentName(p.agent);
+ if(p.status)return humanRun(p.status);
+ if(p.tool)return humanTool(p.tool);
+ return ''}
 async function pollLive(){
  const [runs,agents,events]=await Promise.all([
   apiOptional('/api/system/orchestrator/runs?limit=12'),
@@ -791,7 +1006,8 @@ async function pollLive(){
    corePulse=Math.min(1.6,.5+fresh.length*.25);
    coreFlash=/error|fail/.test(last.type)?[1,.32,.22]:
     /complet|done|deliver/.test(last.type)?[.45,1,.62]:[1,.72,.28];
-   $('coreEvent').textContent=`${last.type} ${eventText(last)} · ${fmtWhen(last.ts)}`}}
+   $('coreEvent').textContent=`${humanEvent(last.type)}${
+    eventText(last)?' — '+eventText(last):''} · ${fmtWhen(last.ts)}`}}
  /* dettaglio passi/strumenti/deleghe per i run più recenti */
  for(const r of live.runs.slice(0,6)){
   if(!live.details[r.id]||r.status==='working'){
@@ -806,7 +1022,10 @@ async function pollLive(){
   'Eventi di sistema non disponibili: nucleo in idle dichiarato, nessun dato simulato.';
  renderRail();
  if(section==='ufficio')renderUfficioBody();
- if(section==='organigramma')paintOrgStates()}
+ if(section==='organigramma')paintOrgStates();
+ if(section==='neural-router'&&nrData&&
+  !(document.activeElement&&document.activeElement.classList.contains('prioInput')))
+  neuralRouter(true)}
 /* ---------- Sala agenti (Ufficio): pannello incarichi completo ---------- */
 async function ufficio(){
  panel('Sala agenti — incarichi in tempo reale',
@@ -829,16 +1048,16 @@ function renderUfficioBody(){const el=$('ufficioBody');if(!el)return;
   <div class="grid">${live.agents.map(a=>`<div class="card">
    <b>${esc(a.name)}</b><div class="small">${esc(a.role||'')}</div>
    <div class="row"><span class="pill ${a.state==='working'?'warn':
-    a.state==='error'?'err':a.state==='ready'?'ok':''}">${esc(a.state)}</span>
+    a.state==='error'?'err':a.state==='ready'?'ok':''}">${esc(humanAgent(a.state))}</span>
    <span class="pill">${a.tasks} attività</span>
    <span class="pill ${a.errors?'err':''}">${a.errors} errori</span></div></div>`).join('')}</div>
   <h3 style="margin-top:20px">Errori recenti</h3>
   <div class="small">${errs.length?errs.map(r=>
-   `◆ ${esc(r.agent)} — ${esc(String(r.goal||'').slice(0,110))} (${fmtWhen(r.updated_at)})`).join('<br>')
+   `◆ ${esc(agentName(r.agent))} — ${esc(String(r.goal||'').slice(0,110))} (${fmtWhen(r.updated_at)})`).join('<br>')
    :'Nessun incarico fallito nei più recenti, signore.'}</div>
   <h3 style="margin-top:20px">Eventi di sistema</h3>
   <div class="small">${live.events.slice(-14).reverse().map(e=>
-   `◆ <b>${esc(e.type)}</b> ${esc(eventText(e))} <span style="color:#7d7057">${fmtWhen(e.ts)}</span>`)
+   `◆ <b>${esc(humanEvent(e.type))}</b> ${esc(eventText(e))} <span style="color:#7d7057">${fmtWhen(e.ts)}</span>`)
    .join('<br>')||'Nessun evento.'}</div>`}
 window.submitRun=async()=>{const goal=$('runGoal').value.trim();if(!goal)return;
  setState('EXECUTING');
@@ -909,7 +1128,7 @@ async function organigramma(selected){
    <text y="5" style="font-size:15px;letter-spacing:.12em">${esc(initials)}</text>
    <text y="52">${esc(a.name)}</text>
    <text class="role" y="68">${esc((a.role||'').slice(0,34))}</text>
-   <text class="stTxt" data-st="${esc(a.slug)}" y="85">${esc(a.state)} · ${a.tasks} att. · ${a.errors} err.</text>
+   <text class="stTxt" data-st="${esc(a.slug)}" y="85">${esc(humanAgent(a.state))} · ${a.tasks} att. · ${a.errors} err.</text>
   </g>`}).join('');
  panel('Organigramma',
   'Collegamenti vivi dal Direttore a ogni agente: oro pulsante = al lavoro, '+
@@ -926,7 +1145,7 @@ async function organigramma(selected){
  if(orgSelected){const a=agents.find(x=>x.slug===orgSelected);if(!a)return;
   const {history}=await api(`/api/system/workspace/agents/${orgSelected}/history`);
   $('agentDetail').innerHTML=`<div class="card"><b>${esc(a.name)}</b>
-   <span class="pill ${a.state==='working'?'warn':a.state==='error'?'err':'ok'}">${esc(a.state)}</span>
+   <span class="pill ${a.state==='working'?'warn':a.state==='error'?'err':'ok'}">${esc(humanAgent(a.state))}</span>
    <div class="small" style="margin-top:6px">${esc(a.objectives||a.role)}</div>
    <div class="row"><input class="f" id="assignGoal" placeholder="Obiettivo per ${esc(a.name)}…">
    <button class="act" onclick="assignAgent('${a.slug}')">Assegna ed esegui</button>
@@ -934,7 +1153,7 @@ async function organigramma(selected){
     '${a.state==='suspended'?'ready':'suspended'}')">
     ${a.state==='suspended'?'Riattiva':'Sospendi'}</button></div>
    <div class="small" style="margin-top:10px">${history.slice(0,8).map(h=>
-    `◆ ${esc(h.kind)} — ${esc((h.detail||'').slice(0,160))}`).join('<br>')
+    `◆ ${esc(humanEvent(h.kind))} — ${esc((h.detail||'').slice(0,160))}`).join('<br>')
     ||'Nessuno storico ancora.'}</div></div>`}}
 window.organigramma=organigramma;
 function paintOrgStates(){ /* aggiorna stati/collegamenti senza ridisegnare tutto */
@@ -946,7 +1165,7 @@ function paintOrgStates(){ /* aggiorna stati/collegamenti senza ridisegnare tutt
   if(node)node.setAttribute('class','orgNode '+a.state+
    (a.slug===orgSelected?' sel':''));
   const st=document.querySelector(`[data-st="${a.slug}"]`);
-  if(st)st.textContent=`${a.state} · ${a.tasks} att. · ${a.errors} err.`})}
+  if(st)st.textContent=`${humanAgent(a.state)} · ${a.tasks} att. · ${a.errors} err.`})}
 window.assignAgent=async slug=>{const goal=$('assignGoal').value.trim();if(!goal)return;
  setState('EXECUTING');
  const r=await api(`/api/system/workspace/agents/${slug}/assign`,
@@ -956,6 +1175,195 @@ window.assignAgent=async slug=>{const goal=$('assignGoal').value.trim();if(!goal
 window.agentState=async(slug,st)=>{await api(
  `/api/system/workspace/agents/${slug}/state?state=${st}`,{method:'POST',body:'{}'});
  organigramma(slug);pollLive()};
+
+/* ---------- Neural Router: provider, modelli, quote, priorità ----------
+   Endpoint atteso: GET /api/system/neural-router e
+   POST /api/system/neural-router/priorities {priorities:{<provider>:<n>}}.
+   Schema tollerante (alias accettati); se l'endpoint non esiste ancora la
+   sezione lo dichiara e mostra solo dati reali già disponibili, senza
+   numeri simulati. Priorità più bassa = provato prima. */
+let nrData=null,nrError=null;
+async function fetchNeuralRouter(){
+ const t=localStorage.getItem('jarvis_token')||'';
+ try{const r=await fetch('/api/system/neural-router',
+   {headers:{...(t?{Authorization:'Bearer '+t}:{})}});
+  if(r.status===404||r.status===501)return {missing:true,status:r.status};
+  if(!r.ok)return {error:'HTTP '+r.status};
+  return {data:await r.json()}}
+ catch(e){return {error:e.message}}}
+const nrPick=(o,...ks)=>{for(const k of ks)if(o&&o[k]!=null&&o[k]!=='')return o[k];return null};
+function nrProviders(d){
+ let list=nrPick(d,'providers','provider','routes','backends')||[];
+ if(!Array.isArray(list))list=Object.entries(list).map(([id,v])=>({id,...v}));
+ const prio=nrPick(d,'priorities','priority')||{};
+ return list.map((p,i)=>{
+  const id=String(nrPick(p,'id','name','provider')||('provider-'+i));
+  const modelsRaw=nrPick(p,'models','model','modelli')||[];
+  const models=(Array.isArray(modelsRaw)?modelsRaw:[modelsRaw]).map(m=>
+   typeof m==='string'?{id:m,name:m}:{id:nrPick(m,'id','name'),name:nrPick(m,'name','id'),
+    state:nrPick(m,'state','status'),context:nrPick(m,'context','context_window')});
+  const q=nrPick(p,'quota','quote','limits')||{};
+  const u=nrPick(p,'usage','consumo','consumption','stats')||{};
+  return {id,name:nrPick(p,'label','display_name','name')||humanize(id),
+   state:nrPick(p,'state','status','health')||(p.healthy===false?'errore':
+    p.enabled===false?'disattivato':'attivo'),
+   active:!!(p.active||p.is_active||p.current),
+   models,
+   quotaUsed:nrPick(q,'used','consumed','usage')??nrPick(p,'quota_used','used'),
+   quotaLimit:nrPick(q,'limit','total','max')??nrPick(p,'quota_limit','limit'),
+   quotaUnit:nrPick(q,'unit','unita')||nrPick(p,'quota_unit')||'richieste',
+   quotaReset:nrPick(q,'reset_at','resets_at','reset'),
+   latency:nrPick(p,'latency_ms','avg_latency_ms','latenza_ms','p50_ms'),
+   errors:nrPick(p,'errors','error_count','errori')??nrPick(u,'errors'),
+   lastError:nrPick(p,'last_error','ultimo_errore'),
+   requests:nrPick(u,'requests','richieste')??nrPick(p,'requests'),
+   tokensIn:nrPick(u,'tokens_in','input_tokens','token_input'),
+   tokensOut:nrPick(u,'tokens_out','output_tokens','token_output'),
+   costEur:nrPick(u,'cost_eur','costo_eur')??nrPick(p,'cost_eur'),
+   costUsd:nrPick(u,'cost_usd','costo_usd')??nrPick(p,'cost_usd'),
+   priority:+(nrPick(p,'priority','priorita')??prio[id]??(i+1))}})
+  .sort((a,b)=>a.priority-b.priority)}
+function nrHistory(d){
+ const h=nrPick(d,'history','switches','changes','cronologia','eventi')||[];
+ return (Array.isArray(h)?h:[]).slice(0,14).map(x=>({
+  ts:nrPick(x,'ts','at','time','timestamp','created_at'),
+  from:nrPick(x,'from_provider','from','previous','da'),
+  to:nrPick(x,'to_provider','to','next','a','provider'),
+  fromModel:nrPick(x,'from_model','previous_model'),
+  toModel:nrPick(x,'to_model','model','next_model'),
+  reason:nrPick(x,'reason','motivo','detail','message')}))}
+const NR_STATE={active:'Attivo',attivo:'Attivo',ok:'Operativo',healthy:'Operativo',
+ operativo:'Operativo',ready:'Pronto',degraded:'Degradato',degradato:'Degradato',
+ error:'Errore',errore:'Errore',down:'Non raggiungibile',offline:'Non collegato',
+ disabled:'Disattivato',disattivato:'Disattivato',quota_exhausted:'Quota esaurita',
+ exhausted:'Quota esaurita',rate_limited:'Limite di frequenza raggiunto',
+ cooldown:'In pausa temporanea',unknown:'Stato non dichiarato'};
+const nrState=s=>NR_STATE[String(s||'').toLowerCase()]||humanize(s);
+const nrNum=(v,dec=0)=>v==null||isNaN(+v)?'—':
+ (+v).toLocaleString('it-IT',{maximumFractionDigits:dec});
+function nrWhen(v){if(!v)return'—';
+ const d=typeof v==='number'?new Date(v<1e12?v*1000:v):new Date(v);
+ return isNaN(d)?String(v):d.toLocaleString('it-IT',
+  {day:'numeric',month:'short',hour:'2-digit',minute:'2-digit'})}
+async function neuralRouter(refreshOnly){
+ if(!refreshOnly)panel('Neural Router','Carico provider, modelli e quote…',
+  '<p class="small">Un momento, signore.</p>');
+ const out=await fetchNeuralRouter();
+ if(out.missing||out.error){
+  nrData=null;nrError=out;
+  const m=await apiOptional('/api/system/models');
+  const installed=m?(m.installed||[]):[];
+  panel('Neural Router',
+   'Il cervello che sceglie, per ogni compito, provider e modello in base a '+
+   'priorità, quota residua, latenza ed errori.',
+   `<div class="nrMissing"><b>Sezione pronta, endpoint non ancora attivo, signore.</b><br>
+    Il server non espone ancora <code>GET /api/system/neural-router</code>${
+     out.status?' (risposta HTTP '+out.status+')':''}${out.error?' — '+esc(out.error):''}:
+    finché il backend non lo pubblica, qui non mostro numeri simulati.
+    Appena sarà attivo vedrà, per ogni provider: modelli, stato, quota consumata
+    e residua con reset, latenza, errori, consumo e costi, cronologia dei cambi
+    di rotta e priorità modificabili da questa pagina.</div>
+    <div class="grid" style="margin-top:14px">
+     <div class="card"><b>Modello attuale (dato reale)</b><div class="small">
+      ${m?('Selezione: '+(m.manual_model?esc(m.manual_model):'automatica (Neural Router)')+
+       '<br>Modelli locali installati: '+(installed.length?installed.map(esc).join(', ')
+        :'nessuno dichiarato'))
+       :'Informazioni sui modelli non disponibili in questo momento.'}</div></div>
+     <div class="card"><b>Come funzionerà</b><div class="small">
+      Ordine di prova configurabile con le priorità; se un provider esaurisce la
+      quota o va in errore, la rotta passa al successivo e il cambio resta in
+      cronologia con il motivo.</div></div></div>
+    <div class="row"><button class="act" onclick="neuralRouter()">Riprova</button></div>`);
+  return}
+ nrData=out.data;nrError=null;
+ const d=nrData,providers=nrProviders(d),hist=nrHistory(d);
+ const totals=nrPick(d,'totals','totali','usage')||{};
+ const activeP=providers.find(p=>p.active)||
+  providers.find(p=>p.id===nrPick(d,'active_provider','provider_attivo','current_provider'));
+ const activeModel=nrPick(d,'active_model','modello_attivo','current_model','model')||
+  (activeP&&activeP.models[0]&&activeP.models[0].name);
+ const mode=nrPick(d,'mode','modalita');
+ panel('Neural Router',
+  'Rotte di intelligenza in ordine di priorità: quota, latenza, errori e costi '+
+  'reali dal server. Priorità più bassa = provato per primo; modifichi e salvi, signore.',
+  `<div class="nrHead"><div class="nrActive">
+    <div class="small" style="letter-spacing:.2em;text-transform:uppercase">Rotta attiva</div>
+    <div class="big">${esc(activeP?activeP.name:'Non dichiarata')}${
+     activeModel?' · '+esc(activeModel):''}</div>
+    <div class="small">${mode?'Modalità: '+esc(humanize(mode))+' · ':''}
+     ${providers.length} provider configurati · aggiornato ${
+      nrWhen(nrPick(d,'updated_at','generated_at','ts'))}</div></div>
+   <button class="act ghost" onclick="neuralRouter()">Aggiorna ora</button></div>
+  ${providers.length?`<div class="nrGrid">${providers.map(p=>{
+   const pct=p.quotaLimit>0&&p.quotaUsed!=null?
+    Math.min(100,Math.round(p.quotaUsed/p.quotaLimit*100)):null;
+   const cost=p.costEur!=null?nrNum(p.costEur,2)+' €':
+    p.costUsd!=null?nrNum(p.costUsd,2)+' $':null;
+   return `<div class="nrCard ${p.active||p===activeP?'active':''}">
+    <h4>${esc(p.name)}<span class="pill ${
+     /errore|non raggiungibile|quota esaurita/i.test(nrState(p.state))?'err':
+     /degradato|pausa|limite/i.test(nrState(p.state))?'warn':'ok'}">
+     ${esc(nrState(p.state))}</span></h4>
+    <div class="small">${p===activeP?'Rotta attiva adesso · ':''}Priorità ${p.priority}</div>
+    ${pct!=null?`<div class="quotaBar ${pct>=85?'hot':''}"><i style="width:${pct}%"></i></div>
+     <div class="small">Quota: ${nrNum(p.quotaUsed)} / ${nrNum(p.quotaLimit)} ${
+      esc(p.quotaUnit)} (${pct}%)${p.quotaReset?' · reset '+nrWhen(p.quotaReset):''}</div>`
+     :p.quotaUsed!=null?`<div class="small">Quota consumata: ${nrNum(p.quotaUsed)} ${
+      esc(p.quotaUnit)} (limite non dichiarato)</div>`
+     :'<div class="small">Quota non dichiarata dal provider.</div>'}
+    <div class="nrKv">
+     <span>Modelli</span><b>${p.models.length?p.models.map(m=>esc(m.name)+
+       (m.state?' ('+esc(nrState(m.state))+')':'')).join('<br>'):'—'}</b>
+     <span>Latenza media</span><b>${p.latency!=null?nrNum(p.latency)+' ms':'—'}</b>
+     <span>Errori</span><b>${p.errors!=null?nrNum(p.errors):'—'}${
+       p.lastError?'<br><span class="errTxt">'+esc(String(p.lastError).slice(0,120))+'</span>':''}</b>
+     <span>Richieste</span><b>${nrNum(p.requests)}</b>
+     <span>Token in / out</span><b>${nrNum(p.tokensIn)} / ${nrNum(p.tokensOut)}</b>
+     <span>Costo</span><b>${cost||'—'}</b>
+    </div>
+    <div class="prioRow"><label for="prio-${esc(p.id)}">Priorità</label>
+     <button onclick="nrStep('${esc(p.id)}',-1)" title="Prova prima">↑</button>
+     <input class="prioInput" id="prio-${esc(p.id)}" type="number" min="1" max="99"
+      value="${p.priority}" data-provider="${esc(p.id)}">
+     <button onclick="nrStep('${esc(p.id)}',1)" title="Prova dopo">↓</button>
+     <button class="act" style="width:auto;height:auto;padding:8px 13px"
+      onclick="nrSavePriorities()">Salva priorità</button></div>
+   </div>`}).join('')}</div>`
+   :'<p class="small">Nessun provider dichiarato dall’endpoint, signore.</p>'}
+  <div class="grid" style="margin-top:14px">
+   <div class="card"><b>Consumo e costi complessivi</b><div class="nrKv">
+    <span>Richieste</span><b>${nrNum(nrPick(totals,'requests','richieste'))}</b>
+    <span>Token in / out</span><b>${nrNum(nrPick(totals,'tokens_in','input_tokens'))} / ${
+     nrNum(nrPick(totals,'tokens_out','output_tokens'))}</b>
+    <span>Costo totale</span><b>${nrPick(totals,'cost_eur','costo_eur')!=null?
+     nrNum(nrPick(totals,'cost_eur','costo_eur'),2)+' €':
+     nrPick(totals,'cost_usd','costo_usd')!=null?
+     nrNum(nrPick(totals,'cost_usd','costo_usd'),2)+' $':'—'}</b></div></div>
+   <div class="card"><b>Cronologia dei cambi di rotta</b>
+    <div class="nrHist" style="margin-top:8px">${hist.length?hist.map(h=>
+     `<div class="hRow"><b>${nrWhen(h.ts)}</b> — ${
+      h.from?esc(humanize(h.from))+' → ':''}${esc(humanize(h.to||''))}${
+      h.toModel?' · '+esc(h.toModel):''}${
+      h.reason?'<br>'+esc(String(h.reason).slice(0,160)):''}</div>`).join('')
+     :'Nessun cambio di rotta registrato, signore.'}</div></div>
+  </div>
+  <div class="small" id="nrMsg" style="margin-top:12px"></div>`)}
+window.neuralRouter=neuralRouter;
+window.nrStep=(id,delta)=>{const el=document.getElementById('prio-'+id);
+ if(el)el.value=Math.max(1,Math.min(99,(+el.value||1)+delta))};
+window.nrSavePriorities=async()=>{
+ const priorities={};
+ document.querySelectorAll('.prioInput').forEach(el=>{
+  priorities[el.dataset.provider]=Math.max(1,Math.min(99,+el.value||1))});
+ const msg=$('nrMsg');if(msg)msg.textContent='Salvo le priorità, signore…';
+ try{await api('/api/system/neural-router/priorities',
+   {method:'POST',body:JSON.stringify({priorities})});
+  await neuralRouter(true);
+  const m2=$('nrMsg');if(m2)m2.textContent=
+   'Priorità salvate: il Neural Router le applicherà dalla prossima richiesta.'}
+ catch(e){if(msg)msg.innerHTML='<span class="errTxt">Salvataggio non riuscito ('+
+  esc(e.message)+'): le priorità mostrate restano quelle del server, nessuna modifica simulata.</span>'}};
+
 /* ---------- altre sezioni ---------- */
 async function memoria(){const [m,g]=await Promise.all([
   api('/api/system/memory?limit=40'),api('/api/system/graph')]);
@@ -1077,6 +1485,40 @@ async function impostazioni(){
    <p class="small">Modello selezionabile dal chip nel composer; «Automatico» lascia decidere
    il Neural Router in base a compito, quota e latenza.</p>`)}
 window.askToken=askToken;
+/* pannello incarichi: larghezza trascinabile, comprimibile, cassetto su tablet/iPhone */
+(function(){const rail=$('rail');
+ const saved=+localStorage.getItem('jarvis_rail_w')||0;
+ if(saved>=280&&saved<=760)rail.style.setProperty('--railW',saved+'px');
+ if(localStorage.getItem('jarvis_rail_collapsed')==='1'&&innerWidth>1380)
+  rail.classList.add('collapsed');
+ const syncBtn=()=>{$('railToggle').textContent=
+  (innerWidth<=1380?rail.classList.contains('open')
+   :!rail.classList.contains('collapsed'))?'Chiudi incarichi':'Incarichi'};
+ window.toggleRail=()=>{if(innerWidth<=1380){
+   const open=rail.classList.toggle('open');
+   $('railScrim').classList.toggle('on',open)}
+  else{const c=rail.classList.toggle('collapsed');
+   localStorage.setItem('jarvis_rail_collapsed',c?'1':'0')}
+  syncBtn()};
+ $('railToggle').onclick=toggleRail;
+ $('railCollapse').onclick=toggleRail;
+ $('railScrim').onclick=()=>{rail.classList.remove('open');
+  $('railScrim').classList.remove('on');syncBtn()};
+ const grip=$('railGrip');let drag=null;
+ grip.addEventListener('pointerdown',e=>{drag={x:e.clientX,
+   w:rail.getBoundingClientRect().width};
+  grip.classList.add('drag');grip.setPointerCapture(e.pointerId);
+  rail.style.transition='none';e.preventDefault()});
+ grip.addEventListener('pointermove',e=>{if(!drag)return;
+  const w=Math.max(300,Math.min(760,drag.w-(e.clientX-drag.x)));
+  rail.style.setProperty('--railW',w+'px')});
+ grip.addEventListener('pointerup',()=>{if(!drag)return;drag=null;
+  grip.classList.remove('drag');rail.style.transition='';
+  localStorage.setItem('jarvis_rail_w',
+   Math.round(rail.getBoundingClientRect().width))});
+ grip.addEventListener('dblclick',()=>{rail.style.removeProperty('--railW');
+  localStorage.removeItem('jarvis_rail_w')});
+ addEventListener('resize',syncBtn);syncBtn()})();
 $('burger').onclick=()=>{const hidden=$('side').classList.toggle('hidden');
  $('scrim').classList.toggle('on',!hidden&&innerWidth<=760)};
 $('scrim').onclick=()=>{$('side').classList.add('hidden');
@@ -1088,108 +1530,281 @@ loadNav().then(()=>{show('jarvis');loadModels();pollLive();
  .catch(e=>{setState('ERROR');$('sub').textContent=e.message});
 if('serviceWorker' in navigator)
  navigator.serviceWorker.register('/api/system/sw.js').catch(()=>{});
-/* ---------- nucleo neurale WebGL dorato volumetrico ----------
-   Particelle con profondità reale (dimensione/luminosità da z), connessioni
-   luminose tra vicini, morph organico sfera<->clessidra, reazione a stato,
-   audio microfono reale e impulsi da eventi di sistema (corePulse).
-   Budget: DPR cap 1.75, FPS adattivo (scala particelle/pixel), pausa fuori
-   vista, prefers-reduced-motion = fotogramma statico. */
+/* ---------- sfera neurale WebGL: entità viva nero/oro ----------
+   Nodi ancorati su una sfera, archi dinamici che si ricablano nel tempo,
+   impulsi luminosi che viaggiano lungo gli archi, particelle volumetriche
+   con profondità reale, alone cinematografico. Reagisce a stato, voce
+   (livello microfono reale / sintesi) ed eventi di sistema (corePulse).
+   Nessun testo sopra: il canvas vive solo nel suo box, didascalia sotto.
+   Qualità adattiva: livello da dispositivo, DPR con tetto, scala automatica
+   su FPS reali, pausa fuori vista, fotogramma statico con reduced-motion. */
 (function(){const cv=$('gl'),box=$('coreBox');
- const gl=cv.getContext('webgl',{antialias:true,alpha:false});
+ const gl=cv.getContext('webgl',{antialias:true,alpha:false,
+  powerPreference:'high-performance'});
  if(!gl){box.insertAdjacentHTML('beforeend',
   '<div class="empty" style="position:absolute;inset:auto 0 12px;text-align:center">'+
   'WebGL non disponibile in questo browser, signore: nucleo non renderizzato.</div>');
   return}
  const reduced=matchMedia('(prefers-reduced-motion: reduce)').matches;
- const N=innerWidth<760?7000:16000,seed=new Float32Array(N*3),seedB=new Float32Array(N*3);
- for(let i=0;i<N;i++){const th=Math.random()*6.283,ph=Math.acos(2*Math.random()-1),
-  /* volume: guscio denso + nucleo interno più fitto */
-  r=Math.random()<.16?Math.pow(Math.random(),2)*.3:.4+Math.pow(Math.random(),1.25)*.56;
-  const x=r*Math.sin(ph)*Math.cos(th),y=r*Math.cos(ph)*.86,z=r*Math.sin(ph)*Math.sin(th);
-  seed.set([x,y,z],i*3);
-  /* forma B: clessidra/cuscino (come si deforma nel riferimento) */
-  const pinch=.68+.5*Math.abs(y);
-  seedB.set([x*pinch*1.25,y*1.12,z*pinch*1.25],i*3)}
- const lines=[];
- for(let i=0;i<N&&lines.length<26000;i+=2){let best=-1,bd=9;
-  for(let j=0;j<36;j++){const k=(Math.random()*N)|0;
-   const dx=seed[i*3]-seed[k*3],dy=seed[i*3+1]-seed[k*3+1],dz=seed[i*3+2]-seed[k*3+2];
-   const d=dx*dx+dy*dy+dz*dz;if(d<bd&&k!==i){bd=d;best=k}}
-  if(best>=0&&bd<.045)lines.push(i,best)}
- const vs=`attribute vec3 p;attribute vec3 pB;attribute float s;
-  uniform float t,uAmp,uSize,uAudio,uScale,uAspect,uMorph,uPulse;
-  varying float v;varying float vZ;
-  void main(){vec3 q=mix(p,pB,uMorph);
-  float w=sin(t*.65+s*17.)*.055+sin(t*1.55+s*31.)*.032+sin(t*.31+s*7.)*.04;
-  q*=1.+w*uAmp+uAudio*.17*(.5+.5*sin(s*23.-t*6.))+uPulse*.13*sin(s*40.-t*9.);
-  q.x+=sin(t*.21+s*9.)*.045*uAmp;q.y+=cos(t*.17+s*7.)*.045*uAmp;
-  q.z+=sin(t*.13+s*11.)*.05*uAmp;
-  float c=cos(t*.055),sn=sin(t*.055);q.xz=mat2(c,-sn,sn,c)*q.xz;
-  float tilt=.32,ct=cos(tilt),st=sin(tilt);q.yz=mat2(ct,-st,st,ct)*q.yz;
-  float persp=1./(1.55-q.z*.55);
-  gl_Position=vec4(q.x*uScale*uAspect*persp,q.y*uScale*persp,q.z*.5,1.);
-  v=.4+.6*abs(sin(s*40.+t*.8));vZ=q.z;
-  gl_PointSize=uSize*persp*(.65+v*.75+uAudio*.9+uPulse*.5);}`;
- const fs=`precision mediump float;uniform vec3 uCol;uniform float uAlpha;
-  varying float v;varying float vZ;
-  void main(){vec2 d=gl_PointCoord-.5;float a=smoothstep(.5,.04,length(d));
-  float depth=.55+.6*smoothstep(-.9,.95,vZ);
-  gl_FragColor=vec4(uCol*(.5+v*.95)*depth,a*uAlpha*depth);}`;
- function sh(type,src){const s=gl.createShader(type);gl.shaderSource(s,src);
-  gl.compileShader(s);return s}
- const pr=gl.createProgram();gl.attachShader(pr,sh(gl.VERTEX_SHADER,vs));
- gl.attachShader(pr,sh(gl.FRAGMENT_SHADER,fs));gl.linkProgram(pr);gl.useProgram(pr);
- const buf=data=>{const b=gl.createBuffer();gl.bindBuffer(gl.ARRAY_BUFFER,b);
-  gl.bufferData(gl.ARRAY_BUFFER,data,gl.STATIC_DRAW);return b};
- const seeds=new Float32Array(N);for(let i=0;i<N;i++)seeds[i]=Math.random();
- const bind=(data,name,size)=>{buf(data);
-  const loc=gl.getAttribLocation(pr,name);gl.enableVertexAttribArray(loc);
-  gl.vertexAttribPointer(loc,size,gl.FLOAT,false,0,0)};
- bind(seed,'p',3);bind(seedB,'pB',3);bind(seeds,'s',1);
- const lb=gl.createBuffer();gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER,lb);
- gl.bufferData(gl.ELEMENT_ARRAY_BUFFER,new Uint16Array(lines),gl.STATIC_DRAW);
- const U={};['t','uAmp','uSize','uAudio','uScale','uAspect','uMorph','uPulse',
-  'uCol','uAlpha'].forEach(n=>U[n]=gl.getUniformLocation(pr,n));
- gl.enable(gl.BLEND);gl.blendFunc(gl.SRC_ALPHA,gl.ONE);
- let amp=.5,col=[1,.72,.3],visible=true,quality=1,frameMs=16,lastT=0,drawN=N,frames=0;
+ /* livello dispositivo: telefono/tablet debole -> meno geometria da subito */
+ const weak=innerWidth<820||(navigator.deviceMemory&&navigator.deviceMemory<=4)||
+  (navigator.hardwareConcurrency&&navigator.hardwareConcurrency<=4);
+ const tier=weak?0:(innerWidth>=2200?2:1);
+ const N_PART=[6500,13000,21000][tier],N_NODE=[750,1350,2050][tier],
+       N_ARC=[230,430,650][tier],SEG=14;
+ const rand=(a,b)=>a+Math.random()*(b-a);
+ /* --- geometria: nodi su sfera (Fibonacci + jitter organico) --- */
+ const nodePos=new Float32Array(N_NODE*3),nodeSeed=new Float32Array(N_NODE);
+ const GA=Math.PI*(3-Math.sqrt(5));
+ for(let i=0;i<N_NODE;i++){const y=1-(i/(N_NODE-1))*2,r=Math.sqrt(Math.max(0,1-y*y)),
+   th=GA*i,rad=.94+rand(-.035,.035);
+  nodePos.set([Math.cos(th)*r*rad,y*rad*.92,Math.sin(th)*r*rad],i*3);
+  nodeSeed[i]=Math.random()}
+ /* vicini di ogni nodo per archi plausibili (sinapsi corte e medie) */
+ const NEIGH=10,neigh=new Int32Array(N_NODE*NEIGH);
+ for(let i=0;i<N_NODE;i++){const best=[];
+  for(let j=0;j<N_NODE;j++){if(j===i)continue;
+   const dx=nodePos[i*3]-nodePos[j*3],dy=nodePos[i*3+1]-nodePos[j*3+1],
+    dz=nodePos[i*3+2]-nodePos[j*3+2],d=dx*dx+dy*dy+dz*dz;
+   if(best.length<NEIGH*3||d<best[best.length-1][0]){
+    best.push([d,j]);best.sort((a,b)=>a[0]-b[0]);
+    if(best.length>NEIGH*3)best.pop()}}
+  for(let k=0;k<NEIGH;k++)neigh[i*NEIGH+k]=best[(Math.random()*best.length)|0][1]}
+ /* --- particelle volumetriche: guscio denso + cuore interno --- */
+ const partPos=new Float32Array(N_PART*3),partSeed=new Float32Array(N_PART);
+ for(let i=0;i<N_PART;i++){const th=rand(0,6.283),ph=Math.acos(rand(-1,1)),
+   r=Math.random()<.18?Math.pow(Math.random(),2)*.34:.38+Math.pow(Math.random(),1.2)*.58;
+  partPos.set([r*Math.sin(ph)*Math.cos(th),r*Math.cos(ph)*.9,
+   r*Math.sin(ph)*Math.sin(th)],i*3);partSeed[i]=Math.random()}
+ /* --- archi + impulsi: rigenerati a rotazione (ricablaggio vivo) --- */
+ const arcVerts=N_ARC*(SEG-1)*2;
+ const arcPos=new Float32Array(arcVerts*3),arcT=new Float32Array(arcVerts),
+       arcSeed=new Float32Array(arcVerts),arcBirth=new Float32Array(arcVerts);
+ const N_IMP=Math.floor(N_ARC*1.6);
+ const impA=new Float32Array(N_IMP*3),impB=new Float32Array(N_IMP*3),
+       impC=new Float32Array(N_IMP*3),impSeed=new Float32Array(N_IMP);
+ let arcCursor=0,impCursor=0;
+ function makeArc(now,slot){
+  const a=(Math.random()*N_NODE)|0;
+  const b=neigh[a*NEIGH+((Math.random()*NEIGH)|0)];
+  const A=[nodePos[a*3],nodePos[a*3+1],nodePos[a*3+2]],
+        B=[nodePos[b*3],nodePos[b*3+1],nodePos[b*3+2]];
+  const mid=[(A[0]+B[0])/2,(A[1]+B[1])/2,(A[2]+B[2])/2];
+  const ml=Math.hypot(...mid)||1,dist=Math.hypot(A[0]-B[0],A[1]-B[1],A[2]-B[2]);
+  const lift=1.02+dist*.34; /* arco sollevato dalla superficie */
+  const C=mid.map(v=>v/ml*lift),seed=Math.random();
+  const bez=t=>{const u=1-t;return [0,1,2].map(k=>
+   u*u*A[k]+2*u*t*C[k]+t*t*B[k])};
+  let vi=slot*(SEG-1)*2;
+  for(let sgm=0;sgm<SEG-1;sgm++)for(const t of [sgm/(SEG-1),(sgm+1)/(SEG-1)]){
+   arcPos.set(bez(t),vi*3);arcT[vi]=t;arcSeed[vi]=seed;arcBirth[vi]=now;vi++}
+  /* impulso che percorre questo arco */
+  const ii=impCursor%N_IMP;impCursor++;
+  impA.set(A,ii*3);impB.set(B,ii*3);impC.set(C,ii*3);impSeed[ii]=Math.random()}
+ for(let i=0;i<N_ARC;i++)makeArc(-10,i);
+ /* --- shader condivisi --- */
+ const COMMON=`
+  uniform float t,uAmp,uAudio,uPulse,uMorph,uSpin,uScale,uAspect;
+  vec3 deform(vec3 q,float s){
+   float pinch=.84+.3*abs(q.y);
+   q=mix(q,vec3(q.x*pinch*1.1,q.y*1.06,q.z*pinch*1.1),uMorph);
+   float w=sin(t*.6+s*17.)*.05+sin(t*1.5+s*31.)*.028+sin(t*.3+s*7.)*.038;
+   q*=1.+w*uAmp+uAudio*.16*(.5+.5*sin(s*23.-t*6.5))+uPulse*.12*sin(s*40.-t*9.);
+   q.x+=sin(t*.21+s*9.)*.024*uAmp;q.y+=cos(t*.17+s*7.)*.024*uAmp;
+   q.z+=sin(t*.13+s*11.)*.028*uAmp;
+   float c=cos(uSpin),sn=sin(uSpin);q.xz=mat2(c,-sn,sn,c)*q.xz;
+   float tilt=.3+.1*sin(t*.09);float ct=cos(tilt);float st=sin(tilt);
+   q.yz=mat2(ct,-st,st,ct)*q.yz;return q;}
+  vec4 project(vec3 q){float persp=1./(1.62-q.z*.55);
+   return vec4(q.x*uScale*uAspect*persp,q.y*uScale*persp,q.z*.5,persp);}`;
+ function program(vs,fs){const sh=(ty,src)=>{const x=gl.createShader(ty);
+   gl.shaderSource(x,src);gl.compileShader(x);return x};
+  const pr=gl.createProgram();const vsh=sh(gl.VERTEX_SHADER,vs),fsh=sh(gl.FRAGMENT_SHADER,fs);
+  gl.attachShader(pr,vsh);gl.attachShader(pr,fsh);gl.linkProgram(pr);
+  if(!gl.getProgramParameter(pr,gl.LINK_STATUS))
+   console.warn('JARVIS WebGL shader:',gl.getShaderInfoLog(vsh),
+    gl.getShaderInfoLog(fsh),gl.getProgramInfoLog(pr));
+  const U={};const n=gl.getProgramParameter(pr,gl.ACTIVE_UNIFORMS);
+  for(let i=0;i<n;i++){const inf=gl.getActiveUniform(pr,i);
+   U[inf.name]=gl.getUniformLocation(pr,inf.name)}
+  return {pr,U}}
+ const glowP=program(
+  `attribute vec2 p;varying vec2 v;void main(){v=p;gl_Position=vec4(p,0.,1.);}`,
+  `precision mediump float;varying vec2 v;uniform vec3 uCol;uniform float uEnergy;
+   uniform float uAspect;
+   void main(){vec2 q=vec2(v.x/uAspect,v.y);
+    float d=length(q);
+    float halo=exp(-d*d*3.4)*.17+exp(-d*d*11.)*.27;
+    float light=exp(-pow(length(q-vec2(-.34,.4)),2.)*5.)*.18; /* luce cinematografica */
+    float vig=smoothstep(1.45,.45,d);
+    vec3 col=uCol*(halo*uEnergy+light*uEnergy)*vig+vec3(.012,.009,.004);
+    gl_FragColor=vec4(col,1.);}`);
+ const partP=program(
+  `attribute vec3 p;attribute float s;uniform float uSize;
+   varying float v;varying float vZ;${COMMON}
+   void main(){vec3 q=deform(p,s);vec4 pr=project(q);
+    gl_Position=vec4(pr.xyz,1.);
+    v=.4+.6*abs(sin(s*40.+t*.8));vZ=q.z;
+    gl_PointSize=uSize*pr.w*(.6+v*.8+uAudio*.9+uPulse*.5);}`,
+  `precision mediump float;uniform vec3 uCol;uniform float uAlpha;
+   varying float v;varying float vZ;
+   void main(){vec2 d=gl_PointCoord-.5;float a=smoothstep(.5,.03,length(d));
+    float depth=.42+.72*smoothstep(-.95,.95,vZ); /* profondità volumetrica */
+    float rim=.75+.55*smoothstep(.1,.95,abs(vZ));
+    gl_FragColor=vec4(uCol*(.45+v)*depth*rim,a*uAlpha*depth);}`);
+ const nodeP=program(
+  `attribute vec3 p;attribute float s;uniform float uSize;uniform float uEnergy;
+   varying float v;varying float vZ;${COMMON}
+   void main(){vec3 q=deform(p,s);vec4 pr=project(q);
+    gl_Position=vec4(pr.xyz,1.);
+    v=.5+.5*sin(s*57.+t*(1.1+uEnergy));vZ=q.z;
+    gl_PointSize=uSize*pr.w*(.8+v*.9+uAudio*1.1+uPulse*.8);}`,
+  `precision mediump float;uniform vec3 uCol;uniform float uAlpha;
+   varying float v;varying float vZ;
+   void main(){vec2 d=gl_PointCoord-.5;float r=length(d)*2.;
+    float core=smoothstep(.42,.05,r);float halo=smoothstep(1.,.1,r)*.4;
+    float depth=.4+.85*smoothstep(-.95,.95,vZ);
+    vec3 col=mix(uCol,vec3(1.,.93,.78),core*.75)*(0.7+v*.8);
+    gl_FragColor=vec4(col*depth,(core+halo)*uAlpha*depth);}`);
+ const arcP=program(
+  `attribute vec3 p;attribute float aT;attribute float aSeed;attribute float aBirth;
+   varying float vT;varying float vSeed;varying float vAge;varying float vZ;
+   ${COMMON}
+   void main(){vec3 q=deform(p,aSeed);vec4 pr=project(q);
+    gl_Position=vec4(pr.xyz,1.);vT=aT;vSeed=aSeed;vAge=t-aBirth;vZ=q.z;}`,
+  `precision highp float;uniform vec3 uCol;uniform float uAlpha;
+   uniform float t;uniform float uFlow;
+   varying float vT;varying float vSeed;varying float vAge;varying float vZ;
+   void main(){float fade=smoothstep(0.,1.6,vAge); /* archi nuovi entrano morbidi */
+    float wave=pow(.5+.5*sin((vT*2.2-t*uFlow*(.5+vSeed)+vSeed*7.)*6.283),3.);
+    float ends=smoothstep(0.,.16,vT)*smoothstep(1.,.84,vT);
+    float depth=.35+.8*smoothstep(-.95,.95,vZ);
+    gl_FragColor=vec4(uCol*(.55+wave*1.5)*depth,
+     uAlpha*fade*ends*depth*(.3+wave*.9));}`);
+ const impP=program(
+  `attribute vec3 aA;attribute vec3 aB;attribute vec3 aC;attribute float s;
+   uniform float uSize;uniform float uFlow;uniform float uFrac;
+   varying float v;varying float vZ;${COMMON}
+   void main(){float ph=fract(t*uFlow*(.35+s*.5)+s*9.7);
+    float u=1.-ph;vec3 p=u*u*aA+2.*u*ph*aC+ph*ph*aB;
+    vec3 q=deform(p,s);vec4 pr=project(q);
+    gl_Position=vec4(pr.xyz,1.);vZ=q.z;
+    v=(s<uFrac?1.:0.)*sin(ph*3.1416);
+    gl_PointSize=uSize*pr.w*(.7+v*1.3+uPulse*.7);}`,
+  `precision mediump float;uniform vec3 uCol;uniform float uAlpha;
+   varying float v;varying float vZ;
+   void main(){if(v<=.01)discard;
+    vec2 d=gl_PointCoord-.5;float r=length(d)*2.;
+    float core=smoothstep(.5,.02,r);float halo=smoothstep(1.,.05,r)*.45;
+    float depth=.45+.8*smoothstep(-.95,.95,vZ);
+    vec3 col=mix(uCol,vec3(1.,.96,.85),.65);
+    gl_FragColor=vec4(col*depth*1.6,(core+halo)*uAlpha*v*depth);}`);
+ function buffer(data,dynamic){const b=gl.createBuffer();
+  gl.bindBuffer(gl.ARRAY_BUFFER,b);
+  gl.bufferData(gl.ARRAY_BUFFER,data,dynamic?gl.DYNAMIC_DRAW:gl.STATIC_DRAW);
+  return b}
+ const B={glow:buffer(new Float32Array([-1,-1,3,-1,-1,3])),
+  part:buffer(partPos),partS:buffer(partSeed),
+  node:buffer(nodePos),nodeS:buffer(nodeSeed),
+  arc:buffer(arcPos,true),arcT:buffer(arcT,true),
+  arcSeed:buffer(arcSeed,true),arcBirth:buffer(arcBirth,true),
+  impA:buffer(impA,true),impB:buffer(impB,true),
+  impC:buffer(impC,true),impS:buffer(impSeed,true)};
+ function bind(P,name,buf,size){gl.bindBuffer(gl.ARRAY_BUFFER,buf);
+  const loc=gl.getAttribLocation(P.pr,name);
+  if(loc<0)return;gl.enableVertexAttribArray(loc);
+  gl.vertexAttribPointer(loc,size,gl.FLOAT,false,0,0)}
+ function unbindAll(P){const n=gl.getProgramParameter(P.pr,gl.ACTIVE_ATTRIBUTES);
+  for(let i=0;i<n;i++){const inf=gl.getActiveAttrib(P.pr,i);
+   const loc=gl.getAttribLocation(P.pr,inf.name);
+   if(loc>=0)gl.disableVertexAttribArray(loc)}}
+ /* --- parametri per stato: transizioni morbide, mai salti --- */
+ const TARGET={IDLE:{amp:.45,spin:.05,energy:.38,flow:.22,frac:.3},
+  LISTENING:{amp:1.0,spin:.09,energy:.72,flow:.55,frac:.55},
+  THINKING:{amp:1.35,spin:.24,energy:1.0,flow:1.05,frac:.85},
+  SPEAKING:{amp:1.1,spin:.12,energy:.86,flow:.8,frac:.7},
+  EXECUTING:{amp:1.6,spin:.32,energy:1.25,flow:1.5,frac:1},
+  LEARNING:{amp:1.2,spin:.16,energy:.95,flow:.9,frac:.8},
+  ERROR:{amp:1.9,spin:.03,energy:1.4,flow:1.7,frac:1}};
+ const cur={amp:.45,spin:.05,energy:.38,flow:.22,frac:.3};
+ let col=[1,.72,.3],spinAngle=0,visible=true;
+ let quality=1,frameMs=16,lastT=0,frames=0,lastRewire=0,lastQualityChange=0;
  new IntersectionObserver(e=>visible=e[0].isIntersecting).observe(box);
  function resize(){const r=box.getBoundingClientRect();
-  const dpr=Math.min(devicePixelRatio||1,1.75)*quality; /* cap DPR: fluido anche 4K */
+  const dpr=Math.min(devicePixelRatio||1,1.75)*quality; /* tetto DPR: fluido anche 4K */
   const w=Math.max(2,Math.round(r.width*dpr)),h=Math.max(2,Math.round(r.height*dpr));
   if(cv.width!==w||cv.height!==h){cv.width=w;cv.height=h;gl.viewport(0,0,w,h)}
   return dpr}
- function frame(ms){requestAnimationFrame(frame);
+ function setCommon(P,t,dpr){const U=P.U;
+  if(U.t)gl.uniform1f(U.t,t);
+  if(U.uAmp)gl.uniform1f(U.uAmp,reduced?.22:cur.amp);
+  if(U.uAudio)gl.uniform1f(U.uAudio,Math.min(1,audioLevel));
+  if(U.uPulse)gl.uniform1f(U.uPulse,corePulse);
+  if(U.uMorph)gl.uniform1f(U.uMorph,reduced?.2:.34+.3*Math.sin(t*.1));
+  if(U.uSpin)gl.uniform1f(U.uSpin,spinAngle);
+  if(U.uAspect)gl.uniform1f(U.uAspect,cv.height/cv.width);
+  if(U.uScale)gl.uniform1f(U.uScale,1.42*Math.min(1,(cv.width/cv.height)*.94));
+  if(U.uCol)gl.uniform3fv(U.uCol,col);
+  if(U.uFlow)gl.uniform1f(U.uFlow,cur.flow);
+  if(U.uEnergy)gl.uniform1f(U.uEnergy,cur.energy+corePulse*.5)}
+ function draw(ms){
+  const t=reduced?4.2:ms/1000,dpr=resize();
+  /* ricablaggio: un terzo degli archi rinasce ogni ~2,8 s (entità viva) */
+  if(!reduced&&t-lastRewire>2.8){lastRewire=t;
+   const n=Math.floor(N_ARC/3);
+   for(let i=0;i<n;i++){makeArc(t,arcCursor%N_ARC);arcCursor++}
+   const upd=(buf,data)=>{gl.bindBuffer(gl.ARRAY_BUFFER,buf);
+    gl.bufferSubData(gl.ARRAY_BUFFER,0,data)};
+   upd(B.arc,arcPos);upd(B.arcT,arcT);upd(B.arcSeed,arcSeed);
+   upd(B.arcBirth,arcBirth);upd(B.impA,impA);upd(B.impB,impB);
+   upd(B.impC,impC);upd(B.impS,impSeed)}
+  gl.clearColor(.012,.009,.004,1);gl.clear(gl.COLOR_BUFFER_BIT);
+  gl.disable(gl.BLEND);
+  gl.useProgram(glowP.pr);bind(glowP,'p',B.glow,2);setCommon(glowP,t,dpr);
+  gl.drawArrays(gl.TRIANGLES,0,3);unbindAll(glowP);
+  gl.enable(gl.BLEND);gl.blendFunc(gl.SRC_ALPHA,gl.ONE); /* luce additiva */
+  const q=quality;
+  gl.useProgram(partP.pr);bind(partP,'p',B.part,3);bind(partP,'s',B.partS,1);
+  setCommon(partP,t,dpr);
+  gl.uniform1f(partP.U.uSize,1.9*dpr);gl.uniform1f(partP.U.uAlpha,.5);
+  gl.drawArrays(gl.POINTS,0,Math.floor(N_PART*q));unbindAll(partP);
+  gl.useProgram(arcP.pr);bind(arcP,'p',B.arc,3);bind(arcP,'aT',B.arcT,1);
+  bind(arcP,'aSeed',B.arcSeed,1);bind(arcP,'aBirth',B.arcBirth,1);
+  setCommon(arcP,t,dpr);gl.uniform1f(arcP.U.uAlpha,.36);
+  gl.drawArrays(gl.LINES,0,Math.floor(arcVerts*q/2)*2);unbindAll(arcP);
+  gl.useProgram(nodeP.pr);bind(nodeP,'p',B.node,3);bind(nodeP,'s',B.nodeS,1);
+  setCommon(nodeP,t,dpr);
+  gl.uniform1f(nodeP.U.uSize,3.7*dpr);gl.uniform1f(nodeP.U.uAlpha,.9);
+  gl.drawArrays(gl.POINTS,0,Math.floor(N_NODE*Math.min(1,q+.15)));unbindAll(nodeP);
+  gl.useProgram(impP.pr);bind(impP,'aA',B.impA,3);bind(impP,'aB',B.impB,3);
+  bind(impP,'aC',B.impC,3);bind(impP,'s',B.impS,1);
+  setCommon(impP,t,dpr);
+  gl.uniform1f(impP.U.uSize,4.6*dpr);gl.uniform1f(impP.U.uAlpha,.95);
+  gl.uniform1f(impP.U.uFrac,Math.min(1,cur.frac+corePulse*.5));
+  gl.drawArrays(gl.POINTS,0,Math.floor(N_IMP*q));unbindAll(impP)}
+ function frame(ms){if(!reduced)requestAnimationFrame(frame);
   if(!visible||document.hidden||section!=='jarvis')return;
   const dt=lastT?ms-lastT:16;lastT=ms;
   frameMs=frameMs*.92+Math.min(dt,80)*.08;
-  /* FPS adattivo: se il frame supera ~24 ms scala pixel e particelle */
-  frames++;if(frames>150&&frameMs>26&&quality>.55){quality-=.12;drawN=Math.floor(N*quality)}
-  else if(frameMs<15&&quality<1){quality=Math.min(1,quality+.05);
-   drawN=Math.floor(N*quality)}
-  const dpr=resize(),t=reduced?4.2:ms/1000;
-  const target={IDLE:.5,LISTENING:1.15,THINKING:1.55,SPEAKING:1.2,
-   EXECUTING:1.85,LEARNING:1.35,ERROR:2.2}[state]||.5;
-  amp+=(target-amp)*.04;
+  /* qualità adattiva su FPS reali: scende se lento, risale se c'è margine */
+  frames++;
+  if(frames%90===0&&ms-lastQualityChange>1800){
+   if(frameMs>26&&quality>.45){quality=Math.max(.45,quality-.18);
+    lastQualityChange=ms}
+   else if(frameMs<14&&quality<1){quality=Math.min(1,quality+.12);
+    lastQualityChange=ms}}
+  const tg=TARGET[state]||TARGET.IDLE,k=reduced?1:.035;
+  for(const key in cur)cur[key]+=(tg[key]-cur[key])*k;
+  if(!reduced)spinAngle+=cur.spin*Math.min(dt,50)/1000*(1+corePulse*.8);
   if(!analyser)audioLevel*=.94;
+  if(state==='SPEAKING'&&!analyser) /* voce in uscita: pulsazione del parlato */
+   audioLevel=Math.max(audioLevel,.34+.26*Math.abs(Math.sin(ms/105))*
+    Math.abs(Math.sin(ms/41)));
   corePulse*=.965;
   const tc=STATES[state]||STATES.IDLE;
   col=col.map((c,i)=>{const goal=tc[i]*(1-corePulse*.4)+coreFlash[i]*corePulse*.4;
    return c+(goal-c)*.045});
-  gl.clearColor(.012,.009,.004,1);gl.clear(gl.COLOR_BUFFER_BIT);
-  gl.uniform1f(U.t,t);gl.uniform1f(U.uAmp,reduced?.25:amp);
-  gl.uniform1f(U.uAudio,Math.min(1,audioLevel));
-  gl.uniform1f(U.uPulse,corePulse);
-  gl.uniform1f(U.uMorph,reduced?.25:.5+.5*Math.sin(t*.11)); /* morph organico lento */
-  gl.uniform1f(U.uAspect,cv.height/cv.width);
-  gl.uniform1f(U.uScale,1.38*Math.min(1,(cv.width/cv.height)*.92));
-  /* connessioni luminose, poi particelle volumetriche */
-  gl.uniform1f(U.uSize,1.3*dpr);gl.uniform1f(U.uAlpha,.42);
-  gl.uniform3fv(U.uCol,col.map(c=>c*.5));
-  gl.drawElements(gl.LINES,Math.floor(lines.length*quality),gl.UNSIGNED_SHORT,0);
-  gl.uniform1f(U.uSize,2.45*dpr);gl.uniform1f(U.uAlpha,.85);
-  gl.uniform3fv(U.uCol,col);
-  gl.drawArrays(gl.POINTS,0,drawN);
-  if(reduced){/* un fotogramma, poi fermo */}
- }
- requestAnimationFrame(frame)})();
+  draw(ms)}
+ if(reduced){draw(4200);setInterval(()=>{if(visible&&section==='jarvis')draw(4200)},1600)}
+ else requestAnimationFrame(frame)})();
 </script></body></html>

@@ -75,8 +75,16 @@ def main() -> int:
         f"- Esempio sbagliato non vuoto bocciato dalla verifica semantica: "
         f"{summary['esempio_sbagliato_bocciato']}\n"
         f"- Video: {video}\n", encoding="utf-8")
+    summary["classificazione"] = (
+        "completato" if summary["status"] == "completed" else
+        "in attesa di autorizzazione" if summary["status"] == "awaiting_confirmation" else
+        "sospeso" if summary["status"] == "suspended" else "non completato")
     print(json.dumps(summary, ensure_ascii=False, indent=1))
-    return 0 if summary["status"] in ("completed", "awaiting_confirmation") else 1
+    # awaiting_confirmation NON è un successo: exit code dedicato 3.
+    if summary["status"] == "completed": return 0
+    if summary["status"] == "awaiting_confirmation": return 3
+    if summary["status"] == "suspended": return 4
+    return 1
 
 def make_video(log_path: Path, mp4: Path) -> str:
     try:

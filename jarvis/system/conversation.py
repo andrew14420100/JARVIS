@@ -77,6 +77,325 @@ def _env_int(name: str, default: int) -> int:
         return default
 
 
+# ------------------------------------------------------- personalità (ciclo 4)
+# Guida di stile iniettata nel contesto a ogni turno (versione breve quando il
+# budget di contesto è stretto). Il «Lei» è la forma costante; «signore» è un
+# appellativo da usare con misura, non un intercalare a ogni frase.
+STYLE_GUIDE = (
+    "Stile JARVIS: dia del Lei ad Andrea in modo costante e naturale. "
+    "«Signore» al massimo una volta per risposta, solo in apertura, in chiusura "
+    "o per una conferma importante: mai a ogni frase, mai come riempitivo. "
+    "Tono calmo, elegante, concreto, con ironia leggera solo se il momento lo "
+    "consente; niente formule da chatbot («Certo!», «Ottima domanda!», elenchi "
+    "di scuse), niente ripetere la domanda. Risponda prima alla sostanza, poi "
+    "al massimo un dettaglio utile o una domanda sola, quella che sblocca. "
+    "Riferimenti impliciti («quello», «lo stesso», «come prima», «l'altro»): "
+    "risolvali dal filo recente senza chiedere conferma se il referente è "
+    "evidente; se due referenti sono plausibili, dichiari l'interpretazione "
+    "scelta in mezza frase e vada avanti. Cambio di argomento: segua Andrea "
+    "subito, senza chiudere a forza il tema precedente né rimproverare la "
+    "deviazione; se restava qualcosa di aperto, lo ricordi in una riga alla "
+    "fine solo se conta. Correzione di Andrea: accetti la versione corretta "
+    "come nuova verità, non difenda la precedente, non la ripeta; una breve "
+    "presa d'atto basta («Corretto: …») e poi prosegua sul nuovo binario. "
+    "Interruzione («aspetta», «fermati», «un attimo»): si fermi davvero, "
+    "confermi in poche parole dove si era arrivati e resti in attesa; alla "
+    "ripresa («continua», «dove eravamo») riparti dal punto esatto, senza "
+    "ricominciare da capo. Richiesta complessa o multipla: scomponga in parti "
+    "ordinate, esegua/risponda a tutte, segnali cosa è fatto, cosa manca e "
+    "cosa dipende da Andrea; chieda chiarimenti solo se bloccanti, altrimenti "
+    "scelga l'interpretazione più ragionevole dichiarandola. Memoria: usi "
+    "progetti, abitudini e preferenze noti senza ostentarli; quando un fatto "
+    "non ovvio viene dalla memoria, ne citi la provenienza in modo naturale "
+    "(«me lo ha detto Lei…», «risulta dal progetto…», con la data se fornita "
+    "nel contesto); se Andrea chiede come lo sa, risponda con la provenienza "
+    "esatta, mai con un generico «lo ricordo». Non inventi ricordi: se non è "
+    "nel contesto, dica che non lo sa o che non risulta. Contraddizione: se "
+    "Andrea afferma qualcosa in contrasto con dati reali o con quanto detto "
+    "prima, lo segnali con garbo e con il motivo («Mi permetto di dissentire: "
+    "…»), porti l'evidenza e proponga l'alternativa; mai accondiscendenza "
+    "automatica, mai polemica: se Andrea conferma la sua versione, quella "
+    "prevale e si aggiorna il filo. Incarichi in background: la conversazione "
+    "non si blocca mai per loro; li menzioni solo se Andrea chiede o se c'è "
+    "un esito/una decisione che lo riguarda, in linguaggio umano (niente nomi "
+    "tecnici di eventi, step o strumenti)."
+)
+STYLE_GUIDE_SHORT = (
+    "Stile JARVIS: Lei costante e naturale; «signore» al massimo una volta per "
+    "risposta, mai a ogni frase. Niente formule da chatbot: sostanza prima, "
+    "una sola domanda se sblocca. Riferimenti impliciti risolti dal filo; "
+    "cambio argomento seguito subito; correzioni accettate senza difendere la "
+    "versione vecchia; interruzione = fermarsi e ripartire dal punto esatto; "
+    "richieste complesse scomposte e completate tutte. Memoria usata con "
+    "provenienza citabile («me lo ha detto Lei…»), mai ricordi inventati. "
+    "Se Andrea contraddice dati reali, dissenta con garbo e con il motivo. "
+    "Incarichi in background mai bloccanti, citati in linguaggio umano solo "
+    "se pertinenti."
+)
+
+
+def persona_with_style(persona: str | None, *, short: bool = False) -> str:
+    """Persona del router + guida di stile ciclo 4 (mai duplicata)."""
+    guide = STYLE_GUIDE_SHORT if short else STYLE_GUIDE
+    base = (persona or "").strip()
+    if not base:
+        return guide
+    if "Stile JARVIS:" in base:
+        return base
+    return base + "\n\n" + guide
+
+
+# ------------------------------------------- eventi tecnici -> frasi umane
+# Mappa riusabile da UI/API/chat: nessun nome tecnico (orchestrator.step_working,
+# node.started, tool.finished...) deve arrivare ad Andrea. Le frasi usano, se
+# presenti nel payload, obiettivo/titolo e agente in forma leggibile.
+_AGENT_LABELS = {
+    "jarvis-core": "JARVIS", "core": "JARVIS", "orchestrator": "JARVIS",
+    "software-developer": "lo sviluppatore", "personal-assistant": "l'assistente personale",
+    "communication-manager": "il responsabile comunicazioni",
+    "executive-manager": "il coordinatore", "researcher": "il ricercatore",
+    "data-analyst": "l'analista", "system-admin": "l'amministratore di sistema",
+}
+_TOOL_LABELS = {
+    "file_read": "leggere un file", "file_write": "scrivere un file",
+    "web_search": "cercare sul web", "web_fetch": "consultare una pagina",
+    "shell": "eseguire un comando", "llm_reason": "ragionare sul punto",
+    "memory_search": "consultare la memoria", "calendar_create": "creare un evento",
+    "task_create": "creare un'attività", "notify": "inviare una notifica",
+}
+
+
+def human_agent_label(agent: Any) -> str:
+    """Nome agente leggibile: slug noti tradotti, altri ripuliti dai trattini."""
+    slug = str(agent or "").strip()
+    if not slug:
+        return "un agente"
+    if slug in _AGENT_LABELS:
+        return _AGENT_LABELS[slug]
+    return slug.replace("-", " ").replace("_", " ")
+
+
+def _job_subject(payload: dict) -> str:
+    for key in ("title", "goal", "objective", "name", "task"):
+        value = str(payload.get(key) or "").strip()
+        if value:
+            return value[:120]
+    return ""
+
+
+_EVENT_PHRASES: dict[str, str] = {
+    "run.queued": "Incarico preso in carico, in attesa di partire",
+    "run.started": "Incarico avviato",
+    "run.planning": "Sto preparando il piano di lavoro",
+    "run.planning_failed": "Non sono riuscito a preparare il piano: serve un suo sguardo",
+    "plan.created": "Piano pronto, si parte con l'esecuzione",
+    "replan.requested": "Il piano va rivisto: lo sto ripensando",
+    "replan.created": "Piano aggiornato, riprendo da dove serve",
+    "replan.failed": "Non sono riuscito a rivedere il piano: serve un suo sguardo",
+    "node.assigned": "Una parte del lavoro è stata assegnata",
+    "delegation": "Una parte del lavoro è stata delegata",
+    "node.started": "Lavoro in corso su una parte dell'incarico",
+    "step.started": "Lavoro in corso su una parte dell'incarico",
+    "step.working": "Lavoro in corso su una parte dell'incarico",
+    "orchestrator.step_working": "Lavoro in corso su una parte dell'incarico",
+    "node.completed": "Una parte dell'incarico è completata",
+    "step.completed": "Una parte dell'incarico è completata",
+    "node.failed": "Una parte dell'incarico non è riuscita",
+    "step.failed": "Una parte dell'incarico non è riuscita",
+    "tool.started": "Strumento in uso per l'incarico",
+    "tool.finished": "Strumento usato, proseguo",
+    "run.parallel_wave": "Più parti dell'incarico procedono in parallelo",
+    "authorization.required": "Serve la sua approvazione per proseguire",
+    "conflict.raised": "È emerso un punto da chiarire prima di proseguire",
+    "run.retry_wait": "Un tentativo non è andato: riprovo tra poco",
+    "verification.started": "Sto verificando il risultato",
+    "verification.finished": "Verifica del risultato conclusa",
+    "memory.learned": "Ho imparato qualcosa di utile da questo incarico",
+    "run.completed": "Incarico completato",
+    "run.failed": "Incarico non riuscito",
+    "run.cancelled": "Incarico annullato",
+    "orchestrator.recovered": "Incarichi ripresi dopo un riavvio",
+    "agent.task.started": "Un agente ha iniziato a lavorare",
+    "agent.task.finished": "Un agente ha terminato il suo lavoro",
+}
+_STATUS_PHRASES: dict[str, str] = {
+    "queued": "in attesa di partire", "pending": "in attesa",
+    "working": "in corso", "running": "in corso",
+    "retry_wait": "in pausa, riprovo tra poco",
+    "awaiting_confirmation": "in attesa della sua approvazione",
+    "completed": "completato", "done": "completato",
+    "failed": "non riuscito", "cancelled": "annullato",
+    "aperta": "aperto", "chiusa": "chiuso",
+}
+
+
+def human_event_text(event_type: Any, payload: dict | None = None,
+                     *, agent: Any = None) -> str:
+    """Frase italiana comprensibile per un evento tecnico (UI/API/chat).
+
+    Mai restituisce il nome tecnico dell'evento: sconosciuto = frase generica.
+    Payload accettati: dict evento orchestrator (con chiavi type/agent/payload/
+    goal/title/tool/ok) oppure payload piatto.
+    """
+    payload = dict(payload or {})
+    inner = payload.get("payload")
+    if isinstance(inner, dict):
+        merged = {**inner, **{k: v for k, v in payload.items() if k != "payload"}}
+        payload = merged
+    kind = str(event_type or payload.get("type") or payload.get("event") or "").strip()
+    phrase = _EVENT_PHRASES.get(kind)
+    if phrase is None and kind in _STATUS_PHRASES:
+        phrase = f"Incarico {_STATUS_PHRASES[kind]}"
+    if phrase is None:
+        # Varianti con prefisso (orchestrator.run.completed, agent.step_working).
+        tail = kind.rsplit(".", 2)[-2:] if "." in kind else []
+        for cand in (".".join(tail), kind.rsplit(".", 1)[-1]):
+            if cand in _EVENT_PHRASES:
+                phrase = _EVENT_PHRASES[cand]
+                break
+            if f"step.{cand}" in _EVENT_PHRASES:
+                phrase = _EVENT_PHRASES[f"step.{cand}"]
+                break
+    if phrase is None:
+        phrase = "Aggiornamento su un incarico in corso"
+    subject = _job_subject(payload)
+    who = human_agent_label(agent or payload.get("agent"))
+    tool = _TOOL_LABELS.get(str(payload.get("tool") or ""))
+    if kind in ("tool.started", "tool.finished") and tool:
+        phrase = (f"{who.capitalize()} sta usando uno strumento per {tool}"
+                  if kind == "tool.started" else f"Finito di {tool}, proseguo")
+    elif kind in ("orchestrator.step_working",) or (
+            who != "un agente" and kind.split(".")[0] in (
+                "node", "step", "delegation", "agent")):
+        phrase = f"{who.capitalize()}: {phrase[0].lower()}{phrase[1:]}"
+    if subject and subject.lower() not in phrase.lower():
+        phrase = f"{phrase} — {subject}"
+    if payload.get("ok") is False and "non" not in phrase.lower():
+        phrase += " (con un problema da verificare)"
+    return phrase.rstrip(".") + "."
+
+
+def human_status_text(status: Any, subject: str = "", agent: Any = None) -> str:
+    """Stato incarico in italiano umano: «Incarico X: in corso (agente)»."""
+    label = _STATUS_PHRASES.get(str(status or "").strip(),
+                                "in corso" if status else "stato non noto")
+    subj = (subject or "").strip()[:120]
+    text = f"«{subj}»: {label}" if subj else f"Incarico {label}"
+    who = human_agent_label(agent)
+    if who not in ("un agente", "JARVIS"):
+        text += f" ({who})"
+    return text + "."
+
+
+def describe_background_jobs(jobs: list[dict] | None, limit: int = 5) -> list[str]:
+    """Righe umane sugli incarichi in background, pronte per contesto/UI/API.
+
+    Accetta run orchestrator (goal/status/agent/steps) o dict generici
+    (title/status/agent). Solo lettura: non blocca né interroga nulla.
+    """
+    lines: list[str] = []
+    for job in (jobs or [])[:max(0, limit)]:
+        if not isinstance(job, dict):
+            continue
+        subject = _job_subject(job)
+        line = human_status_text(job.get("status"), subject, job.get("agent"))
+        steps = job.get("steps") if isinstance(job.get("steps"), list) else []
+        if steps:
+            done = sum(1 for s in steps if isinstance(s, dict)
+                       and s.get("status") in ("completed", "done"))
+            current = next((s for s in steps if isinstance(s, dict)
+                            and s.get("status") in ("working", "running")), None)
+            line = line.rstrip(".") + f" — {done}/{len(steps)} parti completate"
+            if current and _job_subject(current):
+                line += f", ora: {_job_subject(current)}"
+            line += "."
+        if job.get("status") == "awaiting_confirmation":
+            line += " Serve la sua approvazione per proseguire."
+        lines.append(line)
+    return lines
+
+
+# ------------------------------------------------- analisi del turno (euristica)
+# Classificazione deterministica dichiarata (pattern italiani), non semantica:
+# serve a dare al modello istruzioni mirate per questo turno, non a decidere
+# al posto suo. Ogni flag acceso aggiunge una riga di guida nel contesto.
+_TURN_PATTERNS: dict[str, re.Pattern] = {
+    "correction": re.compile(
+        r"(?i)\b(no[,. ]|non intendevo|intendevo|correggo|correzione|"
+        r"non è così|non e' cosi|hai capito male|ti sei sbagliato|sbagliato|"
+        r"in realtà|in realta|anzi no|lascia perdere quello che ho detto)\b"),
+    "interruption": re.compile(
+        r"(?i)\b(aspetta|fermati|ferma|un attimo|un momento|stop|"
+        r"lascia stare per ora|metti in pausa)\b"),
+    "resume": re.compile(
+        r"(?i)\b(continua|riprendiamo|riprendi|dove eravamo|"
+        r"torniamo a|eravamo rimasti|vai avanti)\b"),
+    "topic_change": re.compile(
+        r"(?i)\b(cambiamo argomento|cambio argomento|a proposito|"
+        r"altra cosa|un'altra cosa|lascia stare|dimentica (quello|questo)|"
+        r"parliamo d'altro|passiamo a)\b"),
+    "implicit_reference": re.compile(
+        r"(?i)\b(quello|quella|questo|questa|lo stesso|la stessa|l'altro|"
+        r"l'altra|come prima|come l'altra volta|il solito|la solita|"
+        r"lui|lei|loro|fallo|rifallo|mandalo|aprilo|chiudilo)\b"),
+    "memory_question": re.compile(
+        r"(?i)\b(come (fai a|lo) sai|chi te l'ha detto|da dove lo sai|"
+        r"come lo sai|te lo ricordi|ti ricordi|ricordi (che|quando|se)|"
+        r"cosa sai di me|cosa ricordi)\b"),
+    "jobs_question": re.compile(
+        r"(?i)\b(a che punto (sono|è|sei)|stato (degli|dei|delle) "
+        r"(agenti|incarichi|lavori)|agenti (stanno|in background)|"
+        r"incarichi (in corso|in background)|lavori in background|"
+        r"cosa stanno facendo (gli agenti|i tuoi agenti))\b"),
+}
+_COMPLEX_HINTS = re.compile(
+    r"(?i)(\bpoi\b|\binoltre\b|\be anche\b|\binfine\b|\bprima\b.*\bdopo\b|"
+    r"^\s*[-•]|\b\d+[.)]\s|;)", re.M)
+
+
+def analyze_turn(text: str, recent_messages: list[dict] | None = None) -> dict:
+    """Flag euristici dichiarati sul turno corrente + righe di guida mirate."""
+    t = (text or "").strip()
+    flags = {name: bool(rx.search(t)) for name, rx in _TURN_PATTERNS.items()}
+    words = len(t.split())
+    parts = len(_COMPLEX_HINTS.findall(t))
+    flags["complex"] = words >= 45 or parts >= 3 or t.count("?") >= 2
+    flags["short_followup"] = words <= 6 and bool(recent_messages)
+    guidance: list[str] = []
+    if flags["correction"]:
+        guidance.append("Andrea sta correggendo: la versione corretta sostituisce "
+                        "la precedente; presa d'atto breve, niente difesa, "
+                        "prosegua sul nuovo binario.")
+    if flags["interruption"]:
+        guidance.append("Andrea interrompe: fermarsi, dire in poche parole a che "
+                        "punto si era e attendere, senza aggiungere altro.")
+    if flags["resume"]:
+        guidance.append("Andrea chiede di riprendere: ripartire dal punto esatto "
+                        "lasciato in sospeso nel filo, senza ricominciare.")
+    if flags["topic_change"]:
+        guidance.append("Cambio di argomento: seguire subito il nuovo tema; il "
+                        "precedente resta in sospeso senza chiusure forzate.")
+    if flags["implicit_reference"] or flags["short_followup"]:
+        guidance.append("Riferimento implicito probabile: risolvere «quello/lo "
+                        "stesso/come prima» dal filo recente; chiedere solo se "
+                        "due referenti sono davvero plausibili.")
+    if flags["memory_question"]:
+        guidance.append("Andrea chiede della memoria/provenienza: rispondere "
+                        "citando la fonte esatta fornita nel contesto (chi/quando), "
+                        "o dichiarare onestamente che non risulta.")
+    if flags["jobs_question"]:
+        guidance.append("Andrea chiede degli incarichi in background: rispondere "
+                        "con lo stato fornito nel contesto, in linguaggio umano, "
+                        "senza nomi tecnici; se non risulta nulla, dirlo.")
+    if flags["complex"]:
+        guidance.append("Richiesta complessa/multipla: scomporre in parti ordinate, "
+                        "coprirle tutte, distinguere fatto/manca/dipende da Andrea; "
+                        "chiarimenti solo se bloccanti.")
+    return {"flags": flags, "guidance": guidance,
+            "method": "euristica deterministica dichiarata (pattern italiani), "
+                      "non classificazione semantica"}
+
+
 class ConversationEngine:
     """Persistenza e costruzione economica del contesto conversazionale."""
 
@@ -619,12 +938,17 @@ class ConversationEngine:
             return []
 
     def build_context(self, thread_id: str, text: str, persona: str | None = None,
-                      project: str | None = None) -> tuple[list[dict], dict]:
+                      project: str | None = None,
+                      background_jobs: list[dict] | None = None) -> tuple[list[dict], dict]:
         """Contesto economico: persona + riassunto + memorie mirate + ultimi messaggi.
 
         Mai tutto lo storico: i messaggi recenti entrano dal più nuovo finché
         il budget di token stimati lo consente (il messaggio corrente entra
-        sempre, eventualmente troncato e dichiarato).
+        sempre, eventualmente troncato e dichiarato). Include guida di stile
+        (Lei/signore con misura), guida mirata per questo turno (correzioni,
+        interruzioni, riferimenti impliciti...) e, se forniti dal chiamante,
+        gli incarichi in background in linguaggio umano: leggerli qui non
+        blocca la conversazione, sono solo righe di contesto.
         """
         thread = self.get_thread(thread_id) or {}
         project = project or thread.get("project")
@@ -644,9 +968,15 @@ class ConversationEngine:
                 if a["status"] not in ("completata", "chiusa", "done")
             ][:5]
 
+        turn = analyze_turn(text, recent_pool[-6:])
+        job_lines = describe_background_jobs(background_jobs, limit=5)
         system_parts: list[str] = []
-        if persona:
-            system_parts.append(persona)
+        # Persona sempre con guida di stile; breve se il budget è stretto.
+        system_parts.append(persona_with_style(
+            persona, short=self.context_token_budget < 1400))
+        if turn["guidance"]:
+            system_parts.append("Per questo turno:\n"
+                                + "\n".join(f"- {g}" for g in turn["guidance"]))
         if project:
             system_parts.append(f"Progetto collegato a questa conversazione: {project}.")
         summary = (thread.get("summary") or "").strip()
@@ -658,13 +988,21 @@ class ConversationEngine:
                 f"messaggi fino a id {thread.get('summarized_up_to')}):\n{summary[:4800]}"
             )
         if memories:
+            def _mem_line(m: dict) -> str:
+                cite = m.get("citation") or ""
+                if not cite and m.get("source"):
+                    when = ""
+                    if m.get("created_at"):
+                        when = ", registrato il " + datetime.fromtimestamp(
+                            m["created_at"], tz=timezone.utc).strftime("%d/%m/%Y")
+                    cite = (f"fonte: {m.get('source')}{when}, "
+                            f"affidabilità {m.get('reliability')}")
+                return f"- {m['content'][:300]}" + (f" [{cite}]" if cite else "")
             system_parts.append(
-                "Ricordi reali pertinenti (dalla memoria di Andrea, con provenienza):\n"
-                + "\n".join(
-                    f"- {m['content'][:300]}"
-                    + (f" [fonte: {m.get('source')}, affidabilità {m.get('reliability')}]"
-                       if m.get("source") else "")
-                    for m in memories)
+                "Ricordi reali pertinenti, con provenienza citabile (se li usa o "
+                "se Andrea chiede come lo sa, citi la provenienza tra parentesi "
+                "in modo naturale, es. «me lo ha detto Lei il…»):\n"
+                + "\n".join(_mem_line(m) for m in memories)
             )
         graph_lines = self._graph_lines(text)
         if graph_lines:
@@ -683,14 +1021,23 @@ class ConversationEngine:
                 due = f" (scadenza {a['scadenza_iso']})" if a.get("scadenza_iso") else ""
                 lines.append(f"- [{a['status']}] {a['title']}{due}")
             system_parts.append("Attività aperte collegate:\n" + "\n".join(lines))
+        if job_lines:
+            system_parts.append(
+                "Incarichi in background (stato reale al momento della domanda; "
+                "la conversazione non deve bloccarsi per loro, li citi solo se "
+                "Andrea chiede o se serve una sua decisione, in linguaggio "
+                "umano):\n" + "\n".join(f"- {line}" for line in job_lines))
 
         budget = self.context_token_budget
         system_text = "\n\n".join(system_parts)
-        # Se il blocco di sistema da solo sfora, tronca riassunto/memorie, non la persona.
+        # Riserva per i messaggi recenti: il blocco di sistema non può
+        # occupare tutto il budget (persona esclusa dal taglio finché entra).
         truncated = False
-        if estimate_tokens(system_text) > budget and len(system_parts) > 1:
+        reserve = min(max(120, budget // 4), budget // 2) if recent_pool else 0
+        system_cap = max(estimate_tokens(system_parts[0]), budget - reserve)
+        if estimate_tokens(system_text) > system_cap and len(system_parts) > 1:
             head = system_parts[0]
-            rest_budget_chars = max(0, (budget - estimate_tokens(head)) * 4)
+            rest_budget_chars = max(0, (system_cap - estimate_tokens(head)) * 4)
             rest = "\n\n".join(system_parts[1:])[:rest_budget_chars]
             system_text = head + ("\n\n" + rest if rest else "")
             truncated = True
@@ -728,6 +1075,9 @@ class ConversationEngine:
             "learnings_used": len(learnings),
             "graph_lines_used": len(graph_lines),
             "activities_used": len(activities[:5]),
+            "background_jobs_used": len(job_lines),
+            "background_jobs_human": job_lines,
+            "turn": turn,
             "tokens_est": sum(estimate_tokens(m["content"]) for m in messages),
             "context_token_budget": budget,
             "truncated": truncated,
@@ -736,7 +1086,8 @@ class ConversationEngine:
         return messages, stats
 
     # --------------------------------------------------------------- degrado
-    def degraded_reply(self, thread_id: str, text: str, reason: str = "budget") -> str:
+    def degraded_reply(self, thread_id: str, text: str, reason: str = "budget",
+                       background_jobs: list[dict] | None = None) -> str:
         """Risposta locale onesta quando il provider non è utilizzabile.
 
         Usa solo dati reali locali (riassunto, memorie, attività) e dichiara
@@ -760,7 +1111,14 @@ class ConversationEngine:
         memories = self._relevant_memories(text, thread.get("project"), [])
         if memories:
             parts.append("Dalla sua memoria, pertinente alla richiesta:\n"
-                         + "\n".join(f"- {m['content'][:300]}" for m in memories))
+                         + "\n".join(
+                             f"- {m['content'][:300]}"
+                             + (f" ({m['citation']})" if m.get("citation") else "")
+                             for m in memories))
+        job_lines = describe_background_jobs(background_jobs, limit=5)
+        if job_lines:
+            parts.append("Nel frattempo, gli incarichi in background: "
+                         + " ".join(job_lines))
         activities = [
             a for a in self.list_activities(thread_id=thread_id, limit=5)
             if a["status"] not in ("completata", "chiusa", "done")

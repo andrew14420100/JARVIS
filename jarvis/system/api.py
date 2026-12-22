@@ -239,6 +239,58 @@ def ui(): return FileResponse(_UI)
 # --- Cloud core: provider, dispositivi, coda, notifiche, sync ---
 @router.get("/cloud")
 def cloud_status(): return core.providers.status()
+@router.get("/neural-router")
+def neural_router_status():
+    st = core.providers.status(); providers = []
+    for p in st["providers"]:
+        m = p.get("metrics") or {}; budget = p.get("budget") or {}
+        quota = None
+        for kind, info in budget.items():
+            quota = {"used": info.get("used"), "limit": info.get("limit"),
+                     "unit": kind, "remaining": info.get("remaining")}
+            break
+        providers.append({
+            "id": p["name"], "name": p["name"], "state": p.get("state"),
+            "active": bool(p.get("configured") and p.get("enabled")),
+            "priority": p.get("priority"), "privacy_tier": p.get("privacy_tier"),
+            "models": [{"id": p.get("model"), "name": p.get("model"),
+                        "state": p.get("state")}] if p.get("model") else [],
+            "quota": quota, "latency_ms": m.get("last_latency_ms") or m.get("avg_latency_ms"),
+            "errors": m.get("failures", 0), "last_error": m.get("last_error", ""),
+            "usage": {"requests": m.get("requests", 0),
+                      "tokens_in": m.get("tokens_in", 0),
+                      "tokens_out": m.get("tokens_out", 0),
+                      "cost_eur": m.get("cost_eur", 0)}})
+    active = next((p for p in providers if p["active"] and p["state"] in ("ready", "degraded")), None)
+    return {"mode": "failover automatico provider gratuiti autorizzati",
+            "active_provider": active["id"] if active else None,
+            "active_model": active["models"][0]["id"] if active and active["models"] else None,
+            "providers": providers, "history": st.get("history", []),
+            "suspended_checkpoints": st.get("suspended_checkpoints", []),
+            "priorities": st.get("priorities", {}), "warnings": st.get("warnings", []),
+            "anti_charge": st.get("anti_charge", {}),
+            "totals": {"requests": sum(p["usage"]["requests"] for p in providers),
+                       "cost_eur": sum(p["usage"]["cost_eur"] or 0 for p in providers)}}
+class PrioritiesIn(BaseModel): priorities: dict[str, int]; task: str = "*"
+@router.post("/neural-router/priorities")
+def neural_router_priorities(body: PrioritiesIn):
+    for name, prio in body.priorities.items():
+        core.providers.set_priority(name, int(prio), task=body.task)
+    return {"ok": True, "priorities": core.providers.priorities(body.task)}
+@router.get("/proactive/status")
+def proactive_status(): return core.proactive.status()
+@router.get("/proactive/briefings")
+def proactive_briefings(): return {"briefings": core.proactive.list_briefings()}
+@router.post("/proactive/briefing")
+def proactive_briefing(kind: str = "morning"):
+    ctx = core.worker._proactive_context() if hasattr(core.worker, "_proactive_context") else {}
+    return core.proactive.generate_briefing(kind, ctx, force=True)
+@router.get("/proactive/suggestions")
+def proactive_suggestions(): return {"suggestions": core.proactive.list_suggestions()}
+@router.post("/proactive/suggestions/{sid}/approve")
+def proactive_approve(sid: int): return core.proactive.approve_suggestion(sid)
+@router.post("/proactive/suggestions/{sid}/reject")
+def proactive_reject(sid: int): return core.proactive.reject_suggestion(sid)
 @router.get("/devices")
 def devices(): return {"devices": core.auth.devices()}
 class DeviceIn(BaseModel): name: str; kind: str = "windows"

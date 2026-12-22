@@ -6,7 +6,9 @@ from typing import Any, Iterator
 from .actions import ActionEngine
 from .auth import AuthStore
 from .cloud import ProviderRouter, QuotaTracker
-from .conversation import ConversationEngine, estimate_tokens
+from .conversation import (ConversationEngine, analyze_turn,
+                           describe_background_jobs, estimate_tokens,
+                           human_event_text)
 from .notifications import Notifications
 from .ops import BackupManager, OpsMonitor
 from .telephony import TelephonyEngine
@@ -112,6 +114,57 @@ class JarvisCore:
     def process_agent_due(self) -> dict:
         """Run agenti dovute (scheduling domani/retry): il worker la chiama a giro."""
         return self.orchestrator.process_due()
+    # incarichi in background: lettura istantanea, mai attesa sugli agenti
+    _ACTIVE_RUN_STATUSES = ("queued", "working", "retry_wait",
+                            "awaiting_confirmation")
+    def background_jobs(self, limit: int = 5) -> list[dict]:
+        """Incarichi attivi (run agenti + coda), solo lettura non bloccante.
+
+        Errori di lettura degradano a lista vuota: la conversazione non si
+        ferma mai per lo stato degli agenti.
+        """
+        jobs: list[dict] = []
+        try:
+            for run in self.orchestrator.list_runs(limit=20):
+                if run.get("status") not in self._ACTIVE_RUN_STATUSES:
+                    continue
+                job = {"id": run.get("id"), "goal": run.get("goal", ""),
+                       "status": run.get("status"), "agent": run.get("agent", "")}
+                try:  # progresso reale dalle parti già registrate
+                    full = self.orchestrator.get_run(run["id"], with_steps=True)
+                    if full:
+                        job["steps"] = full.get("steps") or []
+                except Exception:
+                    pass
+                jobs.append(job)
+                if len(jobs) >= limit:
+                    break
+        except Exception:
+            pass
+        if len(jobs) < limit:
+            try:
+                for task in self.queue.list(20):
+                    if task.get("status") not in ("queued", "running"):
+                        continue
+                    payload = task.get("payload") or {}
+                    jobs.append({
+                        "id": task.get("id"), "status": task.get("status"),
+                        "agent": payload.get("agent", ""),
+                        "goal": str(payload.get("goal") or payload.get("title")
+                                    or task.get("kind") or "attività programmata")})
+                    if len(jobs) >= limit:
+                        break
+            except Exception:
+                pass
+        return jobs
+    def background_jobs_human(self, limit: int = 5) -> list[str]:
+        """Stato incarichi in frasi italiane, riusabile da UI/API/chat."""
+        return describe_background_jobs(self.background_jobs(limit), limit=limit)
+    @staticmethod
+    def human_event(event_type: str, payload: dict | None = None,
+                    agent: str | None = None) -> str:
+        """Evento tecnico -> frase umana (delega a conversation.human_event_text)."""
+        return human_event_text(event_type, payload, agent=agent)
     # stato
     def status(self) -> dict[str, Any]:
         return {"version": VERSION, "state": self.state, "mic_enabled": self.mic_enabled,
@@ -197,10 +250,58 @@ class JarvisCore:
                     "Memorizzato, signore. Lo ricorderò anche dopo il riavvio.",
                     {"source": "memory", "memory": saved, "injection_scan": scan},
                     provider="memory")
+            # Turno analizzato (euristica dichiarata) + incarichi background:
+            # lettura istantanea, la conversazione non aspetta gli agenti.
+            turn = analyze_turn(text, conv.messages(tid)[-7:-1])
+            jobs = self.background_jobs()
+            jobs_human = describe_background_jobs(jobs)
+            if turn["flags"]["jobs_question"]:
+                if jobs_human:
+                    reply = ("Ecco a che punto sono gli incarichi in "
+                             "background, signore: " + " ".join(jobs_human)
+                             + " Possiamo continuare a parlare: non deve "
+                               "aspettarli.")
+                else:
+                    reply = ("Al momento non ci sono incarichi in background "
+                             "attivi, signore: nessun agente sta lavorando.")
+                return self._finish_turn(tid, text, reply,
+                    {"source": "stato-incarichi-reale", "background_jobs": jobs,
+                     "background_jobs_human": jobs_human, "turn": turn,
+                     "injection_scan": scan}, provider="orchestrator-status")
+            if turn["flags"]["memory_question"]:
+                # Trasparenza memoria: provenienza citabile o vuoto onesto,
+                # mai un ricordo inventato dal modello.
+                prior = " ".join(m["content"] for m in conv.messages(tid)[-5:-1])
+                recall = self.memory.recall_with_provenance(
+                    f"{text} {prior}"[:600], limit=3)
+                strong = [h for h in recall["memories"] if h.get("score", 0) >= 0.12]
+                if strong:
+                    reply = "Certo, glielo dico subito: " + "; ".join(
+                        f"«{h['content'][:200]}» — {h['citation']}"
+                        for h in strong[:2]) + "."
+                else:
+                    reply = ("Su questo non risulta nulla nella mia memoria, "
+                             "signore: preferisco dirglielo piuttosto che "
+                             "inventare un ricordo. Se me lo dice ora, lo "
+                             "registro con la sua provenienza.")
+                return self._finish_turn(tid, text, reply,
+                    {"source": "memoria-provenienza", "recall": recall,
+                     "background_jobs_human": jobs_human, "turn": turn,
+                     "injection_scan": scan}, provider="memory")
+            if turn["flags"]["correction"] and re.search(
+                    r"(?i)\b(preferisco|d'ora in poi|sempre|mai più|voglio che)\b", text):
+                # Correzione con preferenza stabile: proposta Auto Learning
+                # (approvazione di Andrea), il filo prosegue col provider.
+                try:
+                    self.agents.learnings.capture_correction(text)
+                except Exception:
+                    pass
             from .router import PERSONA, classify
             # Modello piccolo per compiti semplici: classify -> task "fast"
             # per saluti/domande brevi, compiti pieni per il resto.
             task, _ = classify(text)
+            if turn["flags"]["complex"] and task == "fast":
+                task = "planning"  # richiesta multipla: mai modello piccolo
             # Cache risposte fattuali brevi (euristica dichiarata in conversation.py).
             hit = conv.cache_get(text, tid, project)
             if hit:
@@ -216,7 +317,8 @@ class JarvisCore:
             # Budget giornaliero esaurito: degrado elegante locale, filo salvato.
             budget = conv.budget_status()
             if budget["exhausted"]:
-                reply = conv.degraded_reply(tid, text, reason="budget")
+                reply = conv.degraded_reply(tid, text, reason="budget",
+                                            background_jobs=jobs)
                 conv.record_usage(degraded=True)
                 return self._finish_turn(tid, text, reply,
                     {"source": "locale-degradato", "degraded": True, "task": task,
@@ -227,7 +329,9 @@ class JarvisCore:
                     provider="locale-degradato")
             # Compressione incrementale + contesto economico entro budget token.
             conv.maybe_summarize(tid)
-            messages, stats = conv.build_context(tid, text, persona=PERSONA, project=project)
+            messages, stats = conv.build_context(tid, text, persona=PERSONA,
+                                                 project=project,
+                                                 background_jobs=jobs)
             stats["history_imported"] = imported
             out = self.providers.chat(messages, text, task)
             conv.record_usage(stats["tokens_est"] + estimate_tokens(out.get("content", "")))
@@ -238,15 +342,18 @@ class JarvisCore:
                                provider=out.get("provider", ""), model=out.get("model", ""))
                 out.setdefault("source", "cloud")
                 out.update({"task": task, "memories_used": stats["memories_used"],
+                            "background_jobs_human": jobs_human, "turn": turn,
                             "context_stats": stats, "injection_scan": scan})
                 return self._finish_turn(tid, text, reply, out,
                                          provider=out.get("provider", ""),
                                          model=out.get("model", ""))
             # Provider irraggiungibile/quota: risposta locale onesta, thread intatto.
-            reply = conv.degraded_reply(tid, text, reason="provider")
+            reply = conv.degraded_reply(tid, text, reason="provider",
+                                        background_jobs=jobs)
             return self._finish_turn(tid, text, reply,
                 {"source": "locale-degradato", "degraded": True, "task": task,
                  "provider_error": out.get("error"), "fallback_errors": out.get("fallback_errors"),
+                 "background_jobs_human": jobs_human, "turn": turn,
                  "memories_used": stats["memories_used"], "context_stats": stats,
                  "injection_scan": scan},
                 provider="locale-degradato")
@@ -269,10 +376,14 @@ class JarvisCore:
         if text:
             conv.add_message(tid, "user", text)
         conv.maybe_summarize(tid)
-        # persona=None: il router locale aggiunge già PERSONA come system.
-        messages, stats = conv.build_context(tid, text, persona=None, project=project)
+        # Il router locale aggiunge già PERSONA: qui solo guida di stile
+        # ciclo 4 (persona vuota -> solo STYLE_GUIDE), senza duplicarla.
+        jobs = self.background_jobs()
+        messages, stats = conv.build_context(
+            tid, text, persona="", project=project, background_jobs=jobs)
         stats["history_imported"] = imported
         yield {"type": "thread", "thread_id": tid, "context_stats": stats,
+               "background_jobs_human": describe_background_jobs(jobs),
                "budget": conv.budget_status(), "source": "router-locale"}
         if not text:
             yield {"type": "error", "error": "Messaggio vuoto, signore.", "thread_id": tid}
@@ -292,7 +403,8 @@ class JarvisCore:
                 conv.record_usage(stats["tokens_est"] + estimate_tokens(reply))
                 self.memory.add(f"Andrea: {text}\nJARVIS: {reply}", "conversation")
             elif saw_error:
-                reply = conv.degraded_reply(tid, text, reason="provider")
+                reply = conv.degraded_reply(tid, text, reason="provider",
+                                            background_jobs=jobs)
                 conv.add_message(tid, "assistant", reply, provider="locale-degradato")
                 conv.record_usage(degraded=True)
                 yield {"type": "delta", "content": reply, "thread_id": tid,

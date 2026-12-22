@@ -18,12 +18,18 @@ docs/PROVIDERS.md; qui c'è l'equivalente leggero (router + cooldown + budget).
 """
 from __future__ import annotations
 
+import hashlib
+import json
 import os
+import re
 import sqlite3
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor, TimeoutError as FutureTimeout
+from dataclasses import asdict, dataclass, field
 from email.utils import parsedate_to_datetime
 from pathlib import Path
+from typing import Any, Callable
 
 import httpx
 from .net import http_client
@@ -45,31 +51,134 @@ TRIAL_OR_ANON_PROVIDERS = {"cohere-trial", "kilo-anon-trial"}
 
 TASKS = ("fast", "conversation", "reasoning", "coding", "planning", "research", "vision")
 
+# Livelli privacy per provider: "sensitive" ammette solo no_retention/eu/locale.
+PRIVACY_TIERS = {
+    "groq-free": "no_retention", "cloudflare-workers-ai": "no_retention",
+    "ovhcloud-ai-endpoints": "eu",
+    "sambanova-free": "standard", "nvidia-nim": "standard",
+    "openrouter-free": "standard", "huggingface-inference": "standard",
+    "kilo-anon-trial": "trial", "cohere-trial": "trial",
+    "gemini-free-optin": "trial", "llama.cpp-locale": "local",
+}
+SENSITIVE_ALLOWED_TIERS = {"no_retention", "eu", "local"}
+# Cooldown (s) per classe di errore non-quota: mai aggirare i limiti, si
+# aspetta e si ruota su un altro provider autorizzato.
+ERROR_COOLDOWN_SECONDS = {"timeout": 300, "unreachable": 300, "slow": 300,
+                          "http_5xx": 180, "auth": 3600, "quota": 900}
+_SECRET_RE = re.compile(r"(?i)(password|api[-_ ]?key|token|secret|seed|iban|cvv)\s*[:=]\s*\S+")
+
+
+def _redact(obj: Any) -> Any:
+    """Checkpoint/metriche mai con segreti in chiaro."""
+    if isinstance(obj, str):
+        return _SECRET_RE.sub(r"\1=[REDACTED]", obj)
+    if isinstance(obj, dict):
+        return {k: ("[REDACTED]" if re.search(r"(?i)token|secret|password|api[-_]?key", str(k))
+                    else _redact(v)) for k, v in obj.items()}
+    if isinstance(obj, list):
+        return [_redact(v) for v in obj]
+    return obj
+
+
+def classify_provider_error(exc: BaseException) -> str:
+    """quota | timeout | unreachable | http_5xx | auth | client | unknown."""
+    if quota_status_code(exc) is not None:
+        return "quota"
+    name = type(exc).__name__.lower()
+    if isinstance(exc, (TimeoutError, FutureTimeout)) or "timeout" in name:
+        return "timeout"
+    if any(k in name for k in ("connect", "network", "dns", "ssl", "proxy")):
+        return "unreachable"
+    response = getattr(exc, "response", None)
+    code = getattr(response, "status_code", None) or getattr(exc, "status_code", None)
+    try:
+        code = int(code) if code is not None else None
+    except (TypeError, ValueError):
+        code = None
+    if code is not None:
+        if code == 408:
+            return "timeout"
+        if code in (401, 407):
+            return "auth"
+        if code >= 500:
+            return "http_5xx"
+        if code >= 400:
+            return "client"
+    msg = str(exc).lower()
+    if any(k in msg for k in ("timed out", "timeout", "deadline")):
+        return "timeout"
+    if any(k in msg for k in ("connection", "unreachable", "name resolution",
+                              "getaddrinfo", "refused", "reset by peer")):
+        return "unreachable"
+    return "unknown"
+
+
+@dataclass(slots=True)
+class ProviderHealth:
+    """Stato di un provider per API/UI (dataclass serializzabile)."""
+    name: str
+    model: str = ""
+    state: str = "unknown"  # ready|cooldown|budget_exceeded|disabled|unconfigured|degraded|down
+    configured: bool = False
+    enabled: bool = True
+    privacy_tier: str = "standard"
+    priority: float | None = None
+    cooldown_until: float | None = None
+    retry_in_seconds: int | None = None
+    quota: dict = field(default_factory=dict)
+    metrics: dict = field(default_factory=dict)
+
+    def as_dict(self) -> dict:
+        return asdict(self)
+
+
+@dataclass(slots=True)
+class RouteCheckpoint:
+    """Stato/contesto/piano/risultato di una richiesta instradata.
+
+    status: working | completed | suspended | failed. `completed` e
+    `suspended`/`awaiting_confirmation` non si confondono mai.
+    """
+    idempotency_key: str
+    status: str
+    task: str = "conversation"
+    context: dict = field(default_factory=dict)
+    plan: dict = field(default_factory=dict)
+    result: dict | None = None
+    attempts: int = 0
+    next_retry_at: float | None = None
+    created_at: float = 0.0
+    updated_at: float = 0.0
+
+    def as_dict(self) -> dict:
+        return asdict(self)
+
+
 # Catene per compito, in ordine di priorità privacy: prima chi dichiara di non
 # trattenere i dati (Groq/Cloudflare), poi gli altri free, Gemini sempre ultimo.
 # La vision parte da Cloudflare/NVIDIA perché i modelli Groq gpt-oss non vedono immagini.
 TASK_CHAINS: dict[str, list[str]] = {
     "fast": ["groq-free", "cloudflare-workers-ai", "sambanova-free", "nvidia-nim",
              "ovhcloud-ai-endpoints", "openrouter-free", "huggingface-inference",
-             "kilo-anon-trial", "kilo-anon-trial", "cohere-trial", "gemini-free-optin"],
+             "kilo-anon-trial", "cohere-trial", "gemini-free-optin"],
     "conversation": ["groq-free", "cloudflare-workers-ai", "ovhcloud-ai-endpoints",
                      "sambanova-free", "nvidia-nim", "openrouter-free",
-                     "huggingface-inference", "kilo-anon-trial", "kilo-anon-trial", "cohere-trial", "gemini-free-optin"],
+                     "huggingface-inference", "kilo-anon-trial", "cohere-trial", "gemini-free-optin"],
     "reasoning": ["groq-free", "cloudflare-workers-ai", "nvidia-nim", "sambanova-free",
                   "ovhcloud-ai-endpoints", "openrouter-free", "huggingface-inference",
-                  "kilo-anon-trial", "kilo-anon-trial", "cohere-trial", "gemini-free-optin"],
+                  "kilo-anon-trial", "cohere-trial", "gemini-free-optin"],
     "coding": ["groq-free", "cloudflare-workers-ai", "sambanova-free", "nvidia-nim",
                "ovhcloud-ai-endpoints", "openrouter-free", "huggingface-inference",
-               "kilo-anon-trial", "kilo-anon-trial", "cohere-trial", "gemini-free-optin"],
+               "kilo-anon-trial", "cohere-trial", "gemini-free-optin"],
     "planning": ["groq-free", "cloudflare-workers-ai", "nvidia-nim", "ovhcloud-ai-endpoints",
                  "sambanova-free", "openrouter-free", "huggingface-inference",
-                 "kilo-anon-trial", "kilo-anon-trial", "cohere-trial", "gemini-free-optin"],
+                 "kilo-anon-trial", "cohere-trial", "gemini-free-optin"],
     "research": ["groq-free", "cloudflare-workers-ai", "ovhcloud-ai-endpoints", "nvidia-nim",
                  "sambanova-free", "openrouter-free", "huggingface-inference",
-                 "kilo-anon-trial", "kilo-anon-trial", "cohere-trial", "gemini-free-optin"],
+                 "kilo-anon-trial", "cohere-trial", "gemini-free-optin"],
     "vision": ["cloudflare-workers-ai", "nvidia-nim", "openrouter-free",
                "huggingface-inference", "groq-free", "sambanova-free",
-               "ovhcloud-ai-endpoints", "kilo-anon-trial", "kilo-anon-trial", "cohere-trial", "gemini-free-optin"],
+               "ovhcloud-ai-endpoints", "kilo-anon-trial", "cohere-trial", "gemini-free-optin"],
 }
 
 
@@ -146,6 +255,37 @@ class QuotaTracker:
             c.execute("""CREATE TABLE IF NOT EXISTS provider_cooldown(
               provider TEXT PRIMARY KEY, until REAL NOT NULL,
               reason TEXT DEFAULT '', updated_at REAL NOT NULL)""")
+            # Ciclo 4: metriche/eventi/priorità/checkpoint persistenti.
+            c.executescript("""
+            CREATE TABLE IF NOT EXISTS provider_metrics(
+              provider TEXT NOT NULL, model TEXT NOT NULL DEFAULT '',
+              requests INTEGER NOT NULL DEFAULT 0, successes INTEGER NOT NULL DEFAULT 0,
+              failures INTEGER NOT NULL DEFAULT 0, quota_errors INTEGER NOT NULL DEFAULT 0,
+              timeouts INTEGER NOT NULL DEFAULT 0, unreachable INTEGER NOT NULL DEFAULT 0,
+              slow INTEGER NOT NULL DEFAULT 0, total_latency_ms REAL NOT NULL DEFAULT 0,
+              last_latency_ms REAL, last_error TEXT NOT NULL DEFAULT '',
+              last_status TEXT NOT NULL DEFAULT '', last_used_at REAL,
+              tokens INTEGER NOT NULL DEFAULT 0, neurons REAL NOT NULL DEFAULT 0,
+              cost_eur REAL NOT NULL DEFAULT 0, PRIMARY KEY(provider, model));
+            CREATE TABLE IF NOT EXISTS provider_events(
+              id INTEGER PRIMARY KEY AUTOINCREMENT, ts REAL NOT NULL,
+              provider TEXT NOT NULL, model TEXT NOT NULL DEFAULT '',
+              task TEXT NOT NULL DEFAULT '', event TEXT NOT NULL,
+              detail TEXT NOT NULL DEFAULT '', latency_ms REAL);
+            CREATE INDEX IF NOT EXISTS idx_provider_events
+              ON provider_events(provider, id);
+            CREATE TABLE IF NOT EXISTS provider_priorities(
+              task TEXT NOT NULL, provider TEXT NOT NULL, priority REAL NOT NULL,
+              updated_at REAL NOT NULL, PRIMARY KEY(task, provider));
+            CREATE TABLE IF NOT EXISTS router_checkpoints(
+              idempotency_key TEXT PRIMARY KEY, status TEXT NOT NULL,
+              task TEXT NOT NULL DEFAULT 'conversation',
+              context TEXT NOT NULL DEFAULT '{}', plan TEXT NOT NULL DEFAULT '{}',
+              result TEXT, attempts INTEGER NOT NULL DEFAULT 0,
+              next_retry_at REAL, created_at REAL NOT NULL, updated_at REAL NOT NULL);
+            CREATE INDEX IF NOT EXISTS idx_router_checkpoints
+              ON router_checkpoints(status, next_retry_at);
+            """)
             c.commit()
 
     def record(self, provider: str, tokens: int = 0, neurons: float = 0) -> None:
@@ -206,12 +346,173 @@ class QuotaTracker:
             c.execute("DELETE FROM provider_cooldown WHERE provider=?", (provider,))
             c.commit()
 
+    # --- metriche persistenti (provider/modello) + cronologia cambi ---
+    def record_attempt(self, provider: str, model: str = "", *, task: str = "",
+                       ok: bool, error_kind: str = "", latency_ms: float | None = None,
+                       tokens: int = 0, neurons: float = 0, cost_eur: float = 0.0,
+                       detail: str = "") -> None:
+        now = time.time()
+        cols = {"quota_errors": error_kind == "quota",
+                "timeouts": error_kind == "timeout",
+                "unreachable": error_kind in ("unreachable", "http_5xx"),
+                "slow": error_kind == "slow"}
+        with self._lock, sqlite3.connect(self.path) as c:
+            c.execute("""INSERT INTO provider_metrics(provider,model,requests,successes,
+              failures,quota_errors,timeouts,unreachable,slow,total_latency_ms,
+              last_latency_ms,last_error,last_status,last_used_at,tokens,neurons,cost_eur)
+              VALUES(?,?,1,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+              ON CONFLICT(provider,model) DO UPDATE SET
+              requests=requests+1, successes=successes+excluded.successes,
+              failures=failures+excluded.failures,
+              quota_errors=quota_errors+excluded.quota_errors,
+              timeouts=timeouts+excluded.timeouts,
+              unreachable=unreachable+excluded.unreachable,
+              slow=slow+excluded.slow,
+              total_latency_ms=total_latency_ms+excluded.total_latency_ms,
+              last_latency_ms=excluded.last_latency_ms,
+              last_error=excluded.last_error, last_status=excluded.last_status,
+              last_used_at=excluded.last_used_at, tokens=tokens+excluded.tokens,
+              neurons=neurons+excluded.neurons, cost_eur=cost_eur+excluded.cost_eur""",
+              (provider, model or "", 1 if ok else 0, 0 if ok else 1,
+               int(cols["quota_errors"]), int(cols["timeouts"]),
+               int(cols["unreachable"]), int(cols["slow"]),
+               float(latency_ms or 0), latency_ms,
+               ("" if ok else _redact(str(detail))[:300]),
+               "ok" if ok else (error_kind or "error"), now,
+               int(tokens or 0), float(neurons or 0), float(cost_eur or 0)))
+            c.execute("INSERT INTO provider_events(ts,provider,model,task,event,detail,latency_ms)"
+                      " VALUES(?,?,?,?,?,?,?)",
+                      (now, provider, model or "", task,
+                       "success" if ok else f"error:{error_kind or 'unknown'}",
+                       _redact(str(detail))[:500], latency_ms))
+            c.commit()
+
+    def record_event(self, provider: str, event: str, *, model: str = "",
+                     task: str = "", detail: str = "") -> None:
+        with self._lock, sqlite3.connect(self.path) as c:
+            c.execute("INSERT INTO provider_events(ts,provider,model,task,event,detail)"
+                      " VALUES(?,?,?,?,?,?)",
+                      (time.time(), provider, model, task, event,
+                       _redact(str(detail))[:500]))
+            c.commit()
+
+    def metrics(self, provider: str | None = None) -> list[dict]:
+        q, args = "SELECT * FROM provider_metrics", []
+        if provider:
+            q += " WHERE provider=?"; args.append(provider)
+        q += " ORDER BY provider, model"
+        with self._lock, sqlite3.connect(self.path) as c:
+            c.row_factory = sqlite3.Row
+            rows = [dict(r) for r in c.execute(q, args).fetchall()]
+        for r in rows:
+            req = r["requests"] or 0
+            r["avg_latency_ms"] = round(r["total_latency_ms"] / req, 1) if req else None
+            r["success_rate"] = round(r["successes"] / req, 3) if req else None
+        return rows
+
+    def events(self, limit: int = 100, provider: str | None = None) -> list[dict]:
+        q, args = "SELECT * FROM provider_events", []
+        if provider:
+            q += " WHERE provider=?"; args.append(provider)
+        q += " ORDER BY id DESC LIMIT ?"; args.append(max(1, min(limit, 1000)))
+        with self._lock, sqlite3.connect(self.path) as c:
+            c.row_factory = sqlite3.Row
+            return [dict(r) for r in c.execute(q, args).fetchall()]
+
+    # --- priorità configurabili persistenti (task '*' = globale) ---
+    def set_priority(self, provider: str, priority: float, task: str = "*") -> dict:
+        with self._lock, sqlite3.connect(self.path) as c:
+            c.execute("INSERT INTO provider_priorities(task,provider,priority,updated_at)"
+                      " VALUES(?,?,?,?) ON CONFLICT(task,provider) DO UPDATE SET"
+                      " priority=excluded.priority, updated_at=excluded.updated_at",
+                      (task, provider, float(priority), time.time()))
+            c.commit()
+        self.record_event(provider, "priority_changed", task=task,
+                          detail=f"priority={priority} task={task}")
+        return {"provider": provider, "task": task, "priority": float(priority)}
+
+    def priorities(self, task: str = "*") -> dict[str, float]:
+        with self._lock, sqlite3.connect(self.path) as c:
+            rows = c.execute("SELECT provider,priority FROM provider_priorities"
+                             " WHERE task IN ('*',?) ORDER BY CASE task WHEN '*' THEN 0 ELSE 1 END",
+                             (task,)).fetchall()
+        return {r[0]: float(r[1]) for r in rows}  # specifico vince sul globale
+
+    def clear_priority(self, provider: str, task: str = "*") -> bool:
+        with self._lock, sqlite3.connect(self.path) as c:
+            cur = c.execute("DELETE FROM provider_priorities WHERE task=? AND provider=?",
+                            (task, provider)); c.commit()
+            return cur.rowcount > 0
+
+    # --- checkpoint richieste (idempotenza / sospensione / ripresa) ---
+    def save_checkpoint(self, cp: RouteCheckpoint) -> RouteCheckpoint:
+        now = time.time()
+        cp.created_at = cp.created_at or now
+        cp.updated_at = now
+        with self._lock, sqlite3.connect(self.path) as c:
+            c.execute("""INSERT INTO router_checkpoints(idempotency_key,status,task,
+              context,plan,result,attempts,next_retry_at,created_at,updated_at)
+              VALUES(?,?,?,?,?,?,?,?,?,?)
+              ON CONFLICT(idempotency_key) DO UPDATE SET status=excluded.status,
+              task=excluded.task, context=excluded.context, plan=excluded.plan,
+              result=excluded.result, attempts=excluded.attempts,
+              next_retry_at=excluded.next_retry_at, updated_at=excluded.updated_at""",
+              (cp.idempotency_key, cp.status, cp.task,
+               json.dumps(_redact(cp.context), ensure_ascii=False, default=str)[:60000],
+               json.dumps(_redact(cp.plan), ensure_ascii=False, default=str)[:20000],
+               json.dumps(_redact(cp.result), ensure_ascii=False, default=str)[:60000]
+               if cp.result is not None else None,
+               cp.attempts, cp.next_retry_at, cp.created_at, cp.updated_at))
+            c.commit()
+        return cp
+
+    @staticmethod
+    def _checkpoint_row(r) -> RouteCheckpoint:
+        return RouteCheckpoint(
+            idempotency_key=r["idempotency_key"], status=r["status"], task=r["task"],
+            context=json.loads(r["context"] or "{}"), plan=json.loads(r["plan"] or "{}"),
+            result=json.loads(r["result"]) if r["result"] else None,
+            attempts=r["attempts"], next_retry_at=r["next_retry_at"],
+            created_at=r["created_at"], updated_at=r["updated_at"])
+
+    def get_checkpoint(self, idempotency_key: str) -> RouteCheckpoint | None:
+        with self._lock, sqlite3.connect(self.path) as c:
+            c.row_factory = sqlite3.Row
+            r = c.execute("SELECT * FROM router_checkpoints WHERE idempotency_key=?",
+                          (idempotency_key,)).fetchone()
+        return self._checkpoint_row(r) if r else None
+
+    def list_checkpoints(self, status: str | None = None,
+                         limit: int = 50) -> list[RouteCheckpoint]:
+        q, args = "SELECT * FROM router_checkpoints", []
+        if status:
+            q += " WHERE status=?"; args.append(status)
+        q += " ORDER BY updated_at DESC LIMIT ?"; args.append(max(1, min(limit, 500)))
+        with self._lock, sqlite3.connect(self.path) as c:
+            c.row_factory = sqlite3.Row
+            return [self._checkpoint_row(r) for r in c.execute(q, args).fetchall()]
+
+    def due_checkpoints(self, now: float | None = None,
+                        limit: int = 10) -> list[RouteCheckpoint]:
+        now = time.time() if now is None else now
+        with self._lock, sqlite3.connect(self.path) as c:
+            c.row_factory = sqlite3.Row
+            rows = c.execute("SELECT * FROM router_checkpoints WHERE status='suspended'"
+                             " AND (next_retry_at IS NULL OR next_retry_at<=?)"
+                             " ORDER BY next_retry_at LIMIT ?",
+                             (now, max(1, min(limit, 100)))).fetchall()
+        return [self._checkpoint_row(r) for r in rows]
+
 
 class CloudProvider:
     name = "base"
     free_note = ""
     privacy_note = ""
     opt_in_env: str | None = None  # se impostato, serve il flag env per attivarlo
+
+    @property
+    def privacy_tier(self) -> str:
+        return PRIVACY_TIERS.get(self.name, "standard")
 
     def enabled(self) -> bool:
         """False solo per provider opt-in senza flag esplicito (es. Gemini free)."""
@@ -447,20 +748,97 @@ def build_default_providers() -> list[CloudProvider]:
 
 
 class ProviderRouter:
+    """Neural Router: failover reale tra provider gratuiti autorizzati.
+
+    Failover su quota (429/402/403), timeout/lentezza, irraggiungibile,
+    5xx e auth: cooldown persistito (Retry-After rispettato, mai aggirare
+    i limiti) e passaggio al successivo in catena; in fondo emergenza
+    locale, altrimenti sospensione con checkpoint e ripresa automatica
+    (`resume_due_checkpoints`, chiamata dal worker) quando la quota torna.
+
+    Privacy: `sensitive=True` (o privacy_level="sensitive") ammette solo
+    provider no_retention/eu/locale; gli opt-in trial/anonimi restano
+    esclusi. `allowed_providers` / env JARVIS_ALLOWED_PROVIDERS restringono
+    ulteriormente. Priorità configurabili persistenti: `set_priority`.
+    """
+
     def __init__(self, local_router, quota: QuotaTracker, daily_neuron_budget: float = 9500,
-                 providers: list[CloudProvider] | None = None):
+                 providers: list[CloudProvider] | None = None,
+                 attempt_timeout_seconds: float | None = None,
+                 slow_threshold_ms: float | None = None,
+                 clock: Callable[[], float] = time.time):
         self.local = local_router
         self.quota = quota
         self.daily_neuron_budget = daily_neuron_budget
         self.providers: list[CloudProvider] = (
             list(providers) if providers is not None else build_default_providers())
+        self._clock = clock
+        self.attempt_timeout_seconds = (
+            attempt_timeout_seconds if attempt_timeout_seconds is not None
+            else _env_number("JARVIS_PROVIDER_ATTEMPT_TIMEOUT_SECONDS") or 90.0)
+        self.slow_threshold_ms = (
+            slow_threshold_ms if slow_threshold_ms is not None
+            else _env_number("JARVIS_PROVIDER_SLOW_MS") or 45_000.0)
+        self._last_provider: str | None = None
+        # Priorità iniziali da env (persistite solo se non già impostate a mano).
+        raw = os.environ.get("JARVIS_PROVIDER_PRIORITIES", "")
+        for part in raw.split(","):
+            if "=" in part:
+                name, _, val = part.partition("=")
+                try:
+                    if name.strip() not in self.quota.priorities():
+                        self.quota.set_priority(name.strip(), float(val))
+                except ValueError:
+                    pass
 
-    # --- catene e budget ---
+    # --- catene, priorità, privacy ---
     def chain_for(self, task: str) -> list[CloudProvider]:
-        """Provider ordinati secondo la catena del compito (ignoti in coda)."""
+        """Provider ordinati: priorità configurata, poi catena del compito."""
         order = TASK_CHAINS.get(task, TASK_CHAINS["conversation"])
         rank = {name: i for i, name in enumerate(order)}
-        return sorted(self.providers, key=lambda p: rank.get(p.name, len(order)))
+        overrides = self.quota.priorities(task)
+        seen: set[str] = set()
+        unique = []
+        for p in self.providers:
+            if p.name not in seen:
+                seen.add(p.name)
+                unique.append(p)
+        return sorted(unique, key=lambda p: (
+            overrides.get(p.name, 100.0 + rank.get(p.name, len(order)) * 10.0),
+            rank.get(p.name, len(order))))
+
+    def set_priority(self, provider: str, priority: float,
+                     task: str = "*") -> dict:
+        """Priorità persistente (più bassa = provato prima). Per API/UI."""
+        return self.quota.set_priority(provider, priority, task)
+
+    def priorities(self, task: str = "conversation") -> list[dict]:
+        overrides = self.quota.priorities(task)
+        order = TASK_CHAINS.get(task, TASK_CHAINS["conversation"])
+        rank = {name: i for i, name in enumerate(order)}
+        return [{"provider": p.name,
+                 "priority": overrides.get(p.name, 100.0 + rank.get(p.name, len(order)) * 10.0),
+                 "configured": p.name in overrides,
+                 "privacy_tier": PRIVACY_TIERS.get(p.name, "standard")}
+                for p in self.chain_for(task)]
+
+    def _allowed(self, provider: CloudProvider, *, sensitive: bool,
+                 allowed_providers: set[str] | None) -> str | None:
+        """None se ammesso, altrimenti motivo di esclusione (privacy/allowlist)."""
+        if allowed_providers is not None and provider.name not in allowed_providers:
+            return f"{provider.name}: non nella allowlist autorizzata"
+        if sensitive and PRIVACY_TIERS.get(provider.name, "standard") \
+                not in SENSITIVE_ALLOWED_TIERS:
+            return (f"{provider.name}: escluso per dati sensibili "
+                    f"(privacy {PRIVACY_TIERS.get(provider.name, 'standard')})")
+        return None
+
+    @staticmethod
+    def _allowlist(allowed_providers) -> set[str] | None:
+        if allowed_providers is not None:
+            return {str(x) for x in allowed_providers}
+        raw = os.environ.get("JARVIS_ALLOWED_PROVIDERS", "").strip()
+        return {x.strip() for x in raw.split(",") if x.strip()} or None
 
     def budget_for(self, provider: CloudProvider) -> dict:
         """Budget giornaliero (richieste/token) da env + Neurons per Cloudflare."""
@@ -482,6 +860,7 @@ class ProviderRouter:
             used = float(usage.get(kind) or 0)
             ratio = (used / limit) if limit > 0 else 1.0
             out[kind] = {"limit": limit, "used": used, "ratio": round(ratio, 3),
+                         "remaining": max(0.0, limit - used),
                          "warning": ratio >= BUDGET_WARNING_RATIO,
                          "exceeded": used >= limit}
         return out
@@ -493,9 +872,56 @@ class ProviderRouter:
                         f"({info['used']:.0f}/{info['limit']:.0f})")
         return None
 
+    # --- metriche / stato per API ---
+    def provider_metrics(self, provider: str | None = None) -> list[dict]:
+        """Metriche persistenti per provider/modello (latenza, errori, costi)."""
+        return self.quota.metrics(provider)
+
+    def route_history(self, limit: int = 100,
+                      provider: str | None = None) -> list[dict]:
+        """Cronologia tentativi/cambi provider (più recenti prima)."""
+        return self.quota.events(limit=limit, provider=provider)
+
+    def provider_health(self, task: str = "conversation") -> list[ProviderHealth]:
+        cooldowns = self.quota.active_cooldowns()
+        metrics = {(m["provider"], m["model"]): m for m in self.quota.metrics()}
+        prio = {p["provider"]: p["priority"] for p in self.priorities(task)}
+        out = []
+        for p in self.chain_for(task):
+            model = ""
+            try:
+                model = p.model_for(task)
+            except Exception:
+                pass
+            budget = self.budget_for(p)
+            cd = cooldowns.get(p.name)
+            if not p.enabled():
+                state = "disabled"
+            elif not p.configured():
+                state = "unconfigured"
+            elif cd:
+                state = "cooldown"
+            elif any(b["exceeded"] for b in budget.values()):
+                state = "budget_exceeded"
+            else:
+                m = metrics.get((p.name, model)) or {}
+                state = "degraded" if m.get("last_status") not in (None, "", "ok") \
+                    else "ready"
+            out.append(ProviderHealth(
+                name=p.name, model=model, state=state,
+                configured=p.configured(), enabled=p.enabled(),
+                privacy_tier=PRIVACY_TIERS.get(p.name, "standard"),
+                priority=prio.get(p.name),
+                cooldown_until=cd["until"] if cd else None,
+                retry_in_seconds=cd["retry_in_seconds"] if cd else None,
+                quota=budget,
+                metrics=metrics.get((p.name, model)) or {}))
+        return out
+
     def status(self) -> dict:
         usage = {u["provider"]: u for u in self.quota.today()}
         cooldowns = self.quota.active_cooldowns()
+        health = {h.name: h for h in self.provider_health()}
         providers, warnings = [], []
         for p in self.providers:
             budget = self.budget_for(p)
@@ -504,6 +930,7 @@ class ProviderRouter:
                     warnings.append(
                         f"{p.name}: budget {kind} al {info['ratio'] * 100:.0f}% "
                         f"({info['used']:.0f}/{info['limit']:.0f})")
+            h = health.get(p.name)
             providers.append({
                 "name": p.name,
                 "configured": p.configured(),
@@ -511,11 +938,17 @@ class ProviderRouter:
                 "opt_in_env": p.opt_in_env,
                 "free_note": p.free_note,
                 "privacy_note": p.privacy_note,
+                "privacy_tier": PRIVACY_TIERS.get(p.name, "standard"),
+                "state": h.state if h else "unknown",
+                "model": h.model if h else "",
+                "priority": h.priority if h else None,
                 "usage_today": usage.get(p.name),
                 "budget": budget,
+                "metrics": h.metrics if h else {},
                 "in_cooldown": p.name in cooldowns,
                 "cooldown": cooldowns.get(p.name),
             })
+        suspended = self.quota.list_checkpoints(status="suspended", limit=100)
         return {"providers": providers,
                 "anti_charge": {
                     "policy": "budget zero: solo tier gratuiti, stop a quota, nessuna carta nei percorsi scelti",
@@ -525,10 +958,47 @@ class ProviderRouter:
                     "cohere_trial_opt_in": _env_flag("JARVIS_ENABLE_COHERE_TRIAL"),
                 },
                 "task_chains": TASK_CHAINS,
+                "priorities": {t: self.priorities(t) for t in TASKS},
+                "metrics": self.provider_metrics(),
+                "history": self.route_history(limit=50),
+                "suspended_checkpoints": [c.as_dict() for c in suspended],
+                "attempt_timeout_seconds": self.attempt_timeout_seconds,
+                "slow_threshold_ms": self.slow_threshold_ms,
                 "warnings": warnings,
                 "local_accelerator_models": self.local.available_models(),
                 "daily_neuron_budget": self.daily_neuron_budget,
                 "honesty": "Nessuna GPU cloud gratuita illimitata: quote reali tracciate, rotazione e fallback dichiarati."}
+
+    # --- checkpoint / ripresa ---
+    def checkpoint_status(self, idempotency_key: str) -> dict | None:
+        cp = self.quota.get_checkpoint(idempotency_key)
+        return cp.as_dict() if cp else None
+
+    def list_suspended(self, limit: int = 50) -> list[dict]:
+        return [c.as_dict() for c in
+                self.quota.list_checkpoints(status="suspended", limit=limit)]
+
+    def resume_due_checkpoints(self, limit: int = 5,
+                               now: float | None = None) -> dict:
+        """Riprende le richieste sospese quando la quota è tornata.
+
+        Idempotente: una checkpoint `completed` non viene mai rieseguita;
+        se la quota manca ancora torna `suspended` con nuovo next_retry_at.
+        Chiamata dal CloudWorker a ogni giro (queue.py).
+        """
+        due = self.quota.due_checkpoints(now=now, limit=limit)
+        results = []
+        for cp in due:
+            ctx = cp.context or {}
+            out = self.chat(ctx.get("messages") or [], ctx.get("text", ""),
+                            cp.task, idempotency_key=cp.idempotency_key,
+                            sensitive=bool(ctx.get("sensitive")),
+                            context=ctx, plan=cp.plan, _resume=True)
+            results.append({"idempotency_key": cp.idempotency_key,
+                            "ok": bool(out.get("ok")),
+                            "status": out.get("checkpoint_status"),
+                            "provider": out.get("provider")})
+        return {"resumed": results, "count": len(results)}
 
     def _cooldown_seconds(self, exc: BaseException, code: int) -> float:
         hinted = retry_after_seconds(exc)
@@ -539,12 +1009,73 @@ class ProviderRouter:
             return override
         return float(DEFAULT_COOLDOWN_SECONDS.get(code, 900))
 
-    def chat(self, messages: list[dict], text: str, task: str = "conversation") -> dict:
+    def _call_with_deadline(self, fn: Callable[[], dict]) -> dict:
+        """Deadline per tentativo: oltre, failover (il thread abbandonato
+        può ancora completare lato provider: consumo dichiarato, nessuna
+        duplicazione locale del risultato)."""
+        timeout = self.attempt_timeout_seconds
+        if not timeout or timeout <= 0:
+            return fn()
+        pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="jarvis-provider")
+        future = pool.submit(fn)
+        try:
+            return future.result(timeout=timeout)
+        except FutureTimeout as exc:
+            raise TimeoutError(
+                f"provider oltre la deadline di {timeout:.0f}s") from exc
+        finally:
+            pool.shutdown(wait=False, cancel_futures=True)
+
+    def chat(self, messages: list[dict], text: str, task: str = "conversation",
+             *, sensitive: bool = False, privacy_level: str | None = None,
+             allowed_providers=None, idempotency_key: str | None = None,
+             context: dict | None = None, plan: dict | None = None,
+             _resume: bool = False) -> dict:
+        sensitive = sensitive or privacy_level == "sensitive"
+        allowlist = self._allowlist(allowed_providers)
+        # Idempotenza: risultato già completato -> mai una seconda chiamata.
+        checkpoint = None
+        if idempotency_key:
+            checkpoint = self.quota.get_checkpoint(idempotency_key)
+            if checkpoint and checkpoint.status == "completed" \
+                    and checkpoint.result:
+                return {**checkpoint.result, "deduplicated": True,
+                        "checkpoint_status": "completed",
+                        "idempotency_key": idempotency_key}
+            if checkpoint and checkpoint.status == "suspended" and not _resume \
+                    and checkpoint.next_retry_at \
+                    and checkpoint.next_retry_at > self._clock():
+                return {"ok": False, "source": "none", "task": task,
+                        "suspended": True, "queue_suggested": True,
+                        "checkpoint_status": "suspended",
+                        "idempotency_key": idempotency_key,
+                        "retry_after_seconds": max(
+                            0, round(checkpoint.next_retry_at - self._clock())),
+                        "error": "Richiesta sospesa in attesa del reset quota, "
+                                 "signore: ripresa automatica già pianificata."}
+            ctx = dict(context or {})
+            ctx.setdefault("messages", messages)
+            ctx.setdefault("text", text)
+            ctx.setdefault("sensitive", sensitive)
+            checkpoint = RouteCheckpoint(
+                idempotency_key=idempotency_key, status="working", task=task,
+                context=ctx, plan=dict(plan or (checkpoint.plan if checkpoint else {})),
+                attempts=(checkpoint.attempts + 1) if checkpoint else 1,
+                created_at=checkpoint.created_at if checkpoint else 0.0)
+            self.quota.save_checkpoint(checkpoint)
+
         errors: list[str] = []
         attempted: list[str] = []
+        attempts_detail: list[dict] = []
+        retry_hints: list[float] = []
         for p in self.chain_for(task):
             if not p.enabled():
                 errors.append(f"{p.name}: disattivato (opt-in {p.opt_in_env} non impostato)")
+                continue
+            excluded = self._allowed(p, sensitive=sensitive,
+                                     allowed_providers=allowlist)
+            if excluded:
+                errors.append(excluded)
                 continue
             if not p.configured():
                 continue
@@ -558,42 +1089,142 @@ class ProviderRouter:
                 errors.append(exceeded)
                 continue
             attempted.append(p.name)
+            model = ""
             try:
-                out = p.chat(messages, task)
-            except Exception as exc:  # rotazione: un provider giù non blocca gli altri
+                model = p.model_for(task)
+            except Exception:
+                pass
+            started = time.perf_counter()
+            try:
+                out = self._call_with_deadline(lambda p=p: p.chat(messages, task))
+                if not out or not out.get("ok"):
+                    raise RuntimeError(str((out or {}).get("error")
+                                           or "risposta provider non ok"))
+            except Exception as exc:  # failover: un provider giù non blocca gli altri
+                latency_ms = (time.perf_counter() - started) * 1000
+                kind = classify_provider_error(exc)
                 code = quota_status_code(exc)
-                if code is not None:
+                if kind == "quota" and code is not None:
                     seconds = self._cooldown_seconds(exc, code)
+                    retry_hints.append(seconds)
                     self.quota.set_cooldown(p.name, seconds, f"HTTP {code} quota")
                     errors.append(f"{p.name}: HTTP {code} quota esaurita, cooldown "
                                   f"{round(seconds)}s, passo al successivo")
+                elif kind in ERROR_COOLDOWN_SECONDS:
+                    seconds = float(ERROR_COOLDOWN_SECONDS[kind])
+                    hinted = retry_after_seconds(exc)
+                    if hinted is not None:
+                        seconds = hinted
+                    retry_hints.append(seconds)
+                    self.quota.set_cooldown(p.name, seconds, kind)
+                    errors.append(f"{p.name}: {kind} ({exc}), cooldown "
+                                  f"{round(seconds)}s, passo al successivo")
                 else:
                     errors.append(f"{p.name}: {exc}")
+                self.quota.record_attempt(
+                    p.name, model, task=task, ok=False, error_kind=kind,
+                    latency_ms=latency_ms, detail=str(exc))
+                attempts_detail.append({"provider": p.name, "model": model,
+                                        "ok": False, "error_kind": kind,
+                                        "latency_ms": round(latency_ms, 1)})
                 continue
+            latency_ms = (time.perf_counter() - started) * 1000
             usage = out.get("usage") or {}
             tokens = int(usage.get("total_tokens") or 0)
-            # Stima prudente Neurons se il provider non la restituisce.
             neurons = float(usage.get("neurons") or
                             (tokens * 0.05 if p.name.startswith("cloudflare") else 0))
+            cost_eur = float(usage.get("cost_eur") or usage.get("cost") or 0)
+            slow = latency_ms > self.slow_threshold_ms
             self.quota.record(p.name, tokens, neurons)
-            self.quota.clear_cooldown(p.name)
-            return {**out, "source": "cloud", "task": task,
-                    "attempted": attempted, "fallback_errors": errors}
-        # Fallback: modello locale proprio (server cloud CPU o client PC), mai simulazione.
-        local = self.local.chat(messages, text_for_route=text)
+            self.quota.record_attempt(
+                p.name, out.get("model") or model, task=task, ok=True,
+                error_kind="slow" if slow else "", latency_ms=latency_ms,
+                tokens=tokens, neurons=neurons, cost_eur=cost_eur,
+                detail="lento oltre soglia" if slow else "")
+            if slow:
+                # Risposta usata, ma il provider viene declassato a tempo:
+                # la prossima richiesta prova prima un altro autorizzato.
+                self.quota.set_cooldown(
+                    p.name, ERROR_COOLDOWN_SECONDS["slow"],
+                    f"lentezza {latency_ms:.0f}ms")
+                errors.append(f"{p.name}: lento ({latency_ms:.0f}ms), "
+                              "declassato temporaneamente")
+            else:
+                self.quota.clear_cooldown(p.name)
+            if self._last_provider and self._last_provider != p.name:
+                self.quota.record_event(
+                    p.name, "provider_switch", model=out.get("model") or model,
+                    task=task, detail=f"da {self._last_provider} a {p.name}")
+            self._last_provider = p.name
+            result = {**out, "source": "cloud", "task": task,
+                      "attempted": attempted, "attempts": attempts_detail,
+                      "fallback_errors": errors,
+                      "latency_ms": round(latency_ms, 1),
+                      "checkpoint_status": "completed" if idempotency_key else None,
+                      "idempotency_key": idempotency_key}
+            if checkpoint is not None:
+                checkpoint.status = "completed"
+                checkpoint.result = {k: v for k, v in result.items()
+                                     if k != "attempts"}
+                checkpoint.next_retry_at = None
+                self.quota.save_checkpoint(checkpoint)
+            return result
+
+        # Emergenza locale (modello proprio CPU/PC), mai simulazione.
+        started = time.perf_counter()
+        try:
+            emergency = getattr(self.local, "emergency_chat", None)
+            if callable(emergency):
+                local = self._call_with_deadline(
+                    lambda: emergency(messages, text_for_route=text))
+            else:
+                local = self._call_with_deadline(
+                    lambda: self.local.chat(messages, text_for_route=text))
+        except Exception as exc:
+            local = {"ok": False, "error": str(exc),
+                     "error_kind": classify_provider_error(exc)}
+        latency_ms = (time.perf_counter() - started) * 1000
         if local.get("ok"):
-            return {**local, "source": "llama.cpp-locale", "task": task,
-                    "attempted": attempted, "fallback_errors": errors}
+            self.quota.record_attempt(
+                "llama.cpp-locale", local.get("model") or "", task=task,
+                ok=True, latency_ms=latency_ms, detail="emergenza locale")
+            result = {**local, "source": "llama.cpp-locale", "task": task,
+                      "attempted": attempted, "attempts": attempts_detail,
+                      "fallback_errors": errors, "emergency_local": True,
+                      "latency_ms": round(latency_ms, 1),
+                      "checkpoint_status": "completed" if idempotency_key else None,
+                      "idempotency_key": idempotency_key}
+            if checkpoint is not None:
+                checkpoint.status = "completed"
+                checkpoint.result = result
+                checkpoint.next_retry_at = None
+                self.quota.save_checkpoint(checkpoint)
+            return result
+        self.quota.record_attempt(
+            "llama.cpp-locale", "", task=task, ok=False,
+            error_kind=local.get("error_kind") or "unreachable",
+            latency_ms=latency_ms, detail=str(local.get("error") or ""))
         cooldowns = self.quota.active_cooldowns()
-        retry_in = min((c["retry_in_seconds"] for c in cooldowns.values()), default=None)
-        return {"ok": False, "source": "none", "task": task, "attempted": attempted,
-                "fallback_errors": errors,
-                # Tutte le quote free sono finite/in cooldown e il locale non
-                # risponde: suggerisci di accodare invece di perdere il compito.
-                "queue_suggested": True,
-                "retry_after_seconds": retry_in,
-                "error": ("Quote gratuite esaurite o in cooldown su tutti i provider e "
-                          "nessun modello locale disponibile, signore. Posso accodare il "
-                          "compito e riprovare al reset delle quote, oppure attivi un altro "
-                          "provider gratuito / scarichi un modello dalla sezione Modelli."),
-                "local_error": local.get("error")}
+        candidates = [c["retry_in_seconds"] for c in cooldowns.values()] \
+            + retry_hints
+        retry_in = min(candidates) if candidates else 900
+        result = {"ok": False, "source": "none", "task": task,
+                  "attempted": attempted, "attempts": attempts_detail,
+                  "fallback_errors": errors,
+                  # Quote finite e locale assente: sospensione con ripresa
+                  # automatica al reset, non perdita del compito.
+                  "queue_suggested": True, "suspended": True,
+                  "checkpoint_status": "suspended" if idempotency_key else None,
+                  "idempotency_key": idempotency_key,
+                  "retry_after_seconds": retry_in,
+                  "error": ("Quote gratuite esaurite o in cooldown su tutti i provider e "
+                            "nessun modello locale disponibile, signore. Posso accodare il "
+                            "compito e riprovare al reset delle quote, oppure attivi un altro "
+                            "provider gratuito / scarichi un modello dalla sezione Modelli."),
+                  "local_error": local.get("error")}
+        if checkpoint is not None:
+            checkpoint.status = "suspended"
+            checkpoint.result = result
+            checkpoint.next_retry_at = self._clock() + float(retry_in)
+            self.quota.save_checkpoint(checkpoint)
+        return result

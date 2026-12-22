@@ -61,6 +61,54 @@ def extract_fact(content: str) -> tuple[str, str, str] | None:
 def _norm_value(v: str) -> str:
     return re.sub(r"\s+", " ", (v or "").strip().lower().strip(" ."))
 
+# --- provenienza citabile (ciclo 4): da dove viene un ricordo, in italiano ---
+_MONTHS_IT = ("gennaio", "febbraio", "marzo", "aprile", "maggio", "giugno",
+              "luglio", "agosto", "settembre", "ottobre", "novembre", "dicembre")
+_SOURCE_HUMAN = {
+    "user": "me lo ha detto Lei", "andrea": "me lo ha detto Lei",
+    "chat": "è emerso in una nostra conversazione",
+    "agent": "lo ha registrato un agente durante un incarico",
+    "system": "lo ha registrato il sistema",
+    "import": "proviene da un importazione di dati",
+    "web": "proviene da una fonte web",
+    "unknown": "la fonte non è registrata",
+}
+
+def human_date(ts: float | None) -> str:
+    """Data in italiano («3 dicembre 2026»), vuota se assente/non valida."""
+    if not ts:
+        return ""
+    try:
+        import datetime as _dt
+        d = _dt.datetime.fromtimestamp(float(ts), tz=_dt.timezone.utc)
+    except (ValueError, OverflowError, OSError):
+        return ""
+    return f"{d.day} {_MONTHS_IT[d.month - 1]} {d.year}"
+
+def provenance_label(memory: dict) -> str:
+    """Citazione naturale e verificabile di un ricordo.
+
+    Es. «me lo ha detto Lei il 3 dicembre 2026 (memoria #12, affidabilità
+    1.0)». Mai inventa la fonte: sconosciuta resta dichiarata tale.
+    """
+    source = str(memory.get("source") or "unknown").split(":")[0].lower()
+    who = _SOURCE_HUMAN.get(source, f"fonte registrata: {source}")
+    created_by = str(memory.get("created_by") or "").strip()
+    if source == "agent" and created_by:
+        who = f"lo ha registrato l'agente {created_by.replace('-', ' ')}"
+    when = human_date(memory.get("created_at"))
+    label = who + (f" il {when}" if when else "")
+    bits = [f"fonte: {source}"]
+    if memory.get("id") is not None:
+        bits.append(f"memoria #{memory['id']}")
+    if memory.get("category"):
+        bits.append(f"categoria {memory['category']}")
+    if memory.get("reliability") is not None:
+        bits.append(f"affidabilità {memory['reliability']}")
+    if memory.get("status") not in (None, "", "active"):
+        bits.append(f"stato {memory['status']}")
+    return label + (f" ({', '.join(bits)})" if bits else "")
+
 class MemoryEngine:
     def __init__(self, db_path: str | Path = "data/jarvis_system.sqlite3"):
         self.path = Path(db_path); self.path.parent.mkdir(parents=True, exist_ok=True)
@@ -215,7 +263,13 @@ class MemoryEngine:
                 "superseded_by": r["superseded_by"] if "superseded_by" in keys else None,
                 "subject": r["subject"] if "subject" in keys else "",
                 "predicate": r["predicate"] if "predicate" in keys else "",
-                "value": r["value"] if "value" in keys else ""}
+                "value": r["value"] if "value" in keys else "",
+                "citation": provenance_label({
+                    "id": r["id"], "category": r["category"], "source": source,
+                    "created_by": r["created_by"] if "created_by" in keys else "",
+                    "created_at": r["created_at"],
+                    "reliability": reliability_of(source, confidence),
+                    "status": r["status"] if "status" in keys else "active"})}
     def search(self, query: str, limit: int = 8, category: str | None = None) -> list[dict]:
         """Recupero contestuale: TF-IDF sul corpus + embedding locale + affidabilità.
 
@@ -313,6 +367,116 @@ class MemoryEngine:
                 "graph": self.graph_context(query),
                 "contradictions_pending": len(self.contradictions("pending")),
                 "semantic_backend": self.semantic_backend()}
+
+    # --- trasparenza memoria (ciclo 4) ---
+    def explain_memory(self, memory_id: int) -> dict | None:
+        """«Come lo sai?»: contenuto + provenienza citabile + contraddizioni."""
+        mem = self.get(memory_id)
+        if not mem:
+            return None
+        pending = [c for c in self.contradictions("pending")
+                   if memory_id in (c["existing_id"], c["new_id"])]
+        return {
+            "memory": mem,
+            "citation": mem["citation"],
+            "explanation": (f"«{mem['content'][:300]}» — {mem['citation']}."),
+            "contradictions_pending": pending,
+            "note": ("Provenienza dai metadati registrati al salvataggio; "
+                     "se la fonte è «unknown» viene dichiarata, mai inventata."),
+        }
+
+    def recall_with_provenance(self, query: str, limit: int = 5) -> dict:
+        """Recupero con citazione pronta da dire ad Andrea per ogni ricordo.
+
+        Filtra i punteggi di sola importanza/affidabilità senza pertinenza
+        reale (TF-IDF ~0): un ricordo non pertinente non è un ricordo.
+        Con embedding semantici reali il filtro lessicale non si applica.
+        """
+        hits = [h for h in self.search(query, limit=limit)
+                if h.get("tfidf", 0) > 0.01
+                or str(h.get("semantic_backend", "")).startswith(
+                    "sentence-transformers locale")]
+        return {"query": query, "found": bool(hits),
+                "memories": hits,
+                "spoken": [f"{h['content'][:200]} ({h['citation']})" for h in hits],
+                "honest_empty": (None if hits else
+                                 "Non risulta nulla in memoria su questo: "
+                                 "non invento un ricordo.")}
+
+    def profile_context(self, query: str = "", limit: int = 6) -> dict:
+        """Progetti + abitudini/preferenze noti, con provenienza citabile.
+
+        Progetti dal Knowledge Graph (nodi kind=project e relazioni di
+        Andrea), abitudini dalle memorie preference/long_term attive più
+        affidabili (o pertinenti alla query). Solo dati reali registrati.
+        """
+        graph = self.graph()
+        label = {n["id"]: n["label"] for n in graph["nodes"]}
+        projects = []
+        for node in graph["nodes"]:
+            if node["kind"] != "project":
+                continue
+            rels = [f"{label.get(e['src'], e['src'])} —{e['relation']}→ "
+                    f"{label.get(e['dst'], e['dst'])}"
+                    for e in graph["edges"]
+                    if node["id"] in (e["src"], e["dst"])]
+            projects.append({"id": node["id"], "label": node["label"],
+                             "relations": rels})
+        if query.strip():
+            habits = [h for h in self.search(query, limit=limit * 2)
+                      if h["category"] in ("preference", "long_term", "project")][:limit]
+        else:
+            habits = []
+        if not habits:
+            pool = (self.list("preference", limit=50, status="active")
+                    + self.list("long_term", limit=50, status="active"))
+            pool.sort(key=lambda m: (m["reliability"], m["importance"],
+                                     m["created_at"]), reverse=True)
+            habits = pool[:limit]
+        lines = [f"Progetto noto: {p['label']}" for p in projects]
+        lines += [f"Abitudine/preferenza: {h['content'][:200]} ({h['citation']})"
+                  for h in habits]
+        return {"projects": projects, "habits": habits, "lines": lines,
+                "note": "Solo progetti/abitudini registrati, con provenienza; "
+                        "assenza dichiarata, mai colmata a intuito."}
+
+    def contradiction_brief(self, contradiction_id: int) -> dict | None:
+        """Contraddizione motivata: entrambe le versioni con provenienza.
+
+        JARVIS può dissentire con il motivo (affidabilità/recenza), ma la
+        decisione resta di Andrea: qui nessuna supersessione automatica.
+        """
+        with self._lock, self._con() as c:
+            r = c.execute("SELECT * FROM memory_contradictions WHERE id=?",
+                          (contradiction_id,)).fetchone()
+        if not r:
+            return None
+        c = dict(r)
+        old, new = self.get(c["existing_id"]), self.get(c["new_id"])
+        if not old or not new:
+            return None
+        reasons = []
+        if new["reliability"] != old["reliability"]:
+            better = "nuova" if new["reliability"] > old["reliability"] else "vecchia"
+            reasons.append(f"la versione {better} ha affidabilità maggiore "
+                           f"({max(new['reliability'], old['reliability'])} contro "
+                           f"{min(new['reliability'], old['reliability'])})")
+        if new["created_at"] > old["created_at"]:
+            reasons.append("la nuova versione è più recente "
+                           f"({human_date(new['created_at'])} contro "
+                           f"{human_date(old['created_at'])})")
+        spoken = (
+            f"Mi permetto di segnalare una contraddizione su "
+            f"«{c['subject']} / {c['predicate']}»: risulta «{c['old_value']}» "
+            f"({old['citation']}), ma è arrivata anche la versione "
+            f"«{c['new_value']}» ({new['citation']})."
+            + (f" Il motivo per cui propendo per una delle due: "
+               f"{'; '.join(reasons)}." if reasons else "")
+            + " La decisione è sua: finché non approva, resta attiva la "
+              "versione precedente.")
+        return {"contradiction": c, "existing": old, "new": new,
+                "reasons": reasons, "spoken": spoken,
+                "decision": "di Andrea (resolve_contradiction), mai automatica"}
 
     def export(self) -> dict:
         return {"exported_at": time.time(), "memories": self.list(limit=100000), "graph": self.graph()}
