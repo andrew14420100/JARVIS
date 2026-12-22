@@ -1,0 +1,60 @@
+name: OpenUltron only replacement
+
+on:
+  push:
+    branches:
+      - jarvis-foundation
+    paths:
+      - .github/workflows/openultron-only-replace.yml
+
+permissions:
+  contents: write
+
+jobs:
+  replace:
+    if: github.actor != 'github-actions[bot]'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout jarvis-foundation
+        uses: actions/checkout@v4
+        with:
+          ref: jarvis-foundation
+          fetch-depth: 0
+
+      - name: Replace JARVIS tree with OpenUltron only
+        run: |
+          set -euo pipefail
+          git clone https://github.com/codeWithNitish01/OpenUltron.git /tmp/OpenUltron
+          git -C /tmp/OpenUltron checkout 5c48baf2ed79ef20c4db037636fea80e90d0e51e
+          rsync -a --delete --exclude '.git' /tmp/OpenUltron/ ./
+          cat > OPENULTRON-SOURCE.md <<'EOF'
+          # OpenUltron source
+
+          Questo branch contiene esclusivamente il tree di OpenUltron, senza il precedente codice JARVIS.
+
+          - Upstream: https://github.com/codeWithNitish01/OpenUltron
+          - Commit upstream: 5c48baf2ed79ef20c4db037636fea80e90d0e51e
+          - Licenza upstream: Apache License 2.0 (si vedano LICENSE e NOTICE upstream, inclusi nel tree)
+          - Punto di ripristino del precedente tree JARVIS: commit 934c541 nella storia di questo branch
+          - H24: assente; nessun componente H24 del precedente tree JARVIS e' presente in questo tree
+
+          ## Differenze rispetto all'upstream
+
+          Nessuna modifica ai file upstream. Sono stati aggiunti soltanto:
+
+          - OPENULTRON-SOURCE.md (questo file)
+          - .env.italian.example (configurazione italiana di esempio)
+          EOF
+          cat > .env.italian.example <<'EOF'
+          ULTRON_STT_LANGUAGE=it
+          ULTRON_DESKTOP_STT=small
+          ULTRON_REPLY_LANGUAGE=Italian
+          ULTRON_VOICE=it-IT-DiegoNeural
+          ULTRON_FX=0
+          EOF
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git add -f .env.italian.example OPENULTRON-SOURCE.md
+          git commit -m "Replace JARVIS tree with OpenUltron 5c48baf only"
+          git push origin HEAD:jarvis-foundation
