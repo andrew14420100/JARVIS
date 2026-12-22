@@ -9,7 +9,6 @@ on:
 
 permissions:
   contents: write
-  workflows: write
 
 jobs:
   replace:
@@ -27,7 +26,7 @@ jobs:
           set -euo pipefail
           git clone https://github.com/codeWithNitish01/OpenUltron.git /tmp/OpenUltron
           git -C /tmp/OpenUltron checkout 5c48baf2ed79ef20c4db037636fea80e90d0e51e
-          rsync -a --delete --exclude '.git' /tmp/OpenUltron/ ./
+          rsync -a --delete --exclude '.git' --exclude '.github/workflows/' /tmp/OpenUltron/ ./
           cat > OPENULTRON-SOURCE.md <<'EOF'
           # OpenUltron source
 
@@ -41,7 +40,7 @@ jobs:
 
           ## Differenze rispetto all'upstream
 
-          Nessuna modifica ai file upstream. Sono stati aggiunti soltanto:
+          Nessuna modifica ai file upstream. I workflow in .github/workflows sono quelli upstream, ricreati manualmente perche' il token di GitHub Actions non puo' creare o aggiornare file workflow. Sono stati aggiunti soltanto:
 
           - OPENULTRON-SOURCE.md (questo file)
           - .env.italian.example (configurazione italiana di esempio)
