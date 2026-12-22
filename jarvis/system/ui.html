@@ -899,7 +899,14 @@ const Sound={ctx:null,analyser:null,buses:{},mode:
    dice: «audio reale» oppure «livello stimato».                     */
 const VoiceOut={mode:'fallback-stimato',analyser:null,level:0,
  bands:{bass:0,mid:0,treble:0},backendTts:null,queue:[],playing:false,
- generation:0,activeSource:null,controllers:new Set(),firstAudioAt:0,stopRequestedAt:0,lastStopLatencyMs:null,
+  generation:0,activeSource:null,controllers:new Set(),activeResolvers:new Set(),firstAudioAt:0,stopRequestedAt:0,lastStopLatencyMs:null,
+ /* Resolver registrati: stop() li risolve tutti. Senza, onended azzerato
+    (backend) o cancel() senza onend (speechSynthesis) lasciano la
+    promise appesa, playing=true per sempre e la coda successiva morta. */
+ registerResolver(resolve){const settle=v=>{this.activeResolvers.delete(settle);resolve(v)};
+  this.activeResolvers.add(settle);return settle},
+ resolveActive(value=false){[...this.activeResolvers].forEach(r=>r(value));
+  this.activeResolvers.clear()},
  async probeBackend(){if(this.backendTts!==null)return this.backendTts;
   try{const caps=await apiOptional('/api/system/voice/capabilities');
    const tts=caps&&(caps.tts||caps);
@@ -924,9 +931,10 @@ const VoiceOut={mode:'fallback-stimato',analyser:null,level:0,
    const buf=await Sound.ctx.decodeAudioData(raw);
    if(generation!==this.generation)return false;
    this.mode='analyser';
-   await new Promise(res=>{const src=Sound.ctx.createBufferSource();
+   await new Promise(res=>{const settle=this.registerResolver(res);
+    const src=Sound.ctx.createBufferSource();
     this.activeSource=src;src.buffer=buf;src.connect(this.analyser);
-    src.onended=()=>{if(this.activeSource===src)this.activeSource=null;res()};
+    src.onended=()=>{if(this.activeSource===src)this.activeSource=null;settle(true)};
     this.firstAudioAt=performance.now();src.start()});
    return generation===this.generation;
   }catch(e){if(e&&e.name==='AbortError')return false;
@@ -937,7 +945,11 @@ const VoiceOut={mode:'fallback-stimato',analyser:null,level:0,
   this.controllers.forEach(c=>{try{c.abort()}catch(e){}});this.controllers.clear();
   if(this.activeSource){try{this.activeSource.onended=null;this.activeSource.stop()}catch(e){}
    try{this.activeSource.disconnect()}catch(e){}this.activeSource=null}
-  this.playing=false;this.lastStopLatencyMs=performance.now()-started;
+  /* Risolve chi aspetta backend/speechSynthesis: il loop esistente esce
+     o prosegue con la nuova generazione. playing lo azzera solo il loop
+     nel finally: azzerarlo qui avvierebbe un secondo loop concorrente. */
+  this.resolveActive(false);
+  this.lastStopLatencyMs=performance.now()-started;
   window.__jarvisVoiceStopMs=this.lastStopLatencyMs;return this.lastStopLatencyMs},
  /* livello corrente: analyser reale se c'è audio vero, altrimenti
     inviluppo stimato dagli eventi parola (decadimento, niente sin) */
@@ -1055,6 +1067,9 @@ function noteLatency(ms,firstMs){latency.last=Math.round(ms);
  latency.first=firstMs==null?null:Math.round(firstMs);latency.samples++;
  latency.avg=latency.avg==null?ms:latency.avg+(ms-latency.avg)/latency.samples;
  /* latenze reali conservate per l'ologramma telemetria, mai in scena */}
+let activeSendController=null;
+function abortActiveSend(){if(activeSendController){
+ try{activeSendController.abort()}catch(e){}activeSendController=null}}
 async function send(text,viaVoice=false){
  text=(text||'').trim();if(!text&&!attachment)return;
  let payload=text;
@@ -1072,11 +1087,13 @@ async function send(text,viaVoice=false){
   const ready=final?parts:parts.slice(0,-1);
   ready.forEach(s=>speakSentence(s));
   spokenUpTo+=ready.join(' ').length+(ready.length?1:0)};
+ const controller=new AbortController();activeSendController=controller;
  try{
   const t=localStorage.getItem('jarvis_token')||'';
   const r=await fetch('/api/system/chat/stream',{method:'POST',
+   signal:controller.signal,
    headers:{'Content-Type':'application/json',...(t?{Authorization:'Bearer '+t}:{})},
-   body:JSON.stringify({text:payload,thread_id:curTab().threadId})});
+   body:JSON.stringify({text:payload,thread_id:curTab().threadId,channel:viaVoice?'voice':'text'})});
   if(!r.ok||!r.body)throw new Error('stream HTTP '+r.status);
   setState('THINKING'); /* rotta scelta, in attesa del primo token */
   const reader=r.body.getReader(),dec=new TextDecoder();let buf='';
@@ -1103,9 +1120,14 @@ async function send(text,viaVoice=false){
   showChatTemporarily();
   if(['UNDERSTANDING','THINKING','SPEAKING'].includes(state))
    setState(speechSynthesis?.speaking?'SPEAKING':'SUCCESS',speechSynthesis?.speaking?0:1800);
- }catch(e){ /* degrado onesto: endpoint classico, dichiarato nel meta */
+ }catch(e){ /* barge-in/abort: niente fallback che riavvii il modello */
+  if(e&&e.name==='AbortError'||controller.signal.aborted){
+   if(reply)draft.text=reply;draft.meta='interrotto';
+   saveTabs();renderChat();return}
+  /* degrado onesto: endpoint classico, dichiarato nel meta */
   try{const r=await api('/api/system/chat',{method:'POST',
-    body:JSON.stringify({text:payload,thread_id:curTab().threadId})});
+    signal:controller.signal,
+    body:JSON.stringify({text:payload,thread_id:curTab().threadId,channel:viaVoice?'voice':'text'})});
    const ms=performance.now()-t0;noteLatency(ms,null);
    if(r.thread_id){curTab().threadId=r.thread_id;saveTabs()}
    reply=r.reply||r.content||r.text||JSON.stringify(r);
@@ -1114,8 +1136,11 @@ async function send(text,viaVoice=false){
    saveTabs();renderChat();speak(reply);
    if(['UNDERSTANDING','THINKING','SPEAKING'].includes(state))
     setState(speechSynthesis?.speaking?'SPEAKING':'SUCCESS',speechSynthesis?.speaking?0:1800);
-  }catch(e2){setState('ERROR');draft.text='Errore, signore: '+e2.message;
-   draft.meta='';saveTabs();renderChat()}}}
+  }catch(e2){if(e2&&e2.name==='AbortError'||controller.signal.aborted){
+    draft.meta='interrotto';saveTabs();renderChat();return}
+   setState('ERROR');draft.text='Errore, signore: '+e2.message;
+   draft.meta='';saveTabs();renderChat()}
+ }finally{if(activeSendController===controller)activeSendController=null}}
 $('chatForm').onsubmit=e=>{e.preventDefault();const v=$('chatText').value;
  $('chatText').value='';closeComposer();showChatTemporarily();
  contextualHologram(v);send(v)};
@@ -1149,6 +1174,7 @@ function speakSentence(s){if(!speakOn)return;
 function speakSentenceFallback(clean,generation=VoiceOut.generation){ /* voce di sistema: livello stimato */
  return new Promise(resolve=>{
  if(!window.speechSynthesis||generation!==VoiceOut.generation)return resolve(false);
+ const settle=VoiceOut.registerResolver(resolve);
  VoiceOut.mode='fallback-stimato';
  if(state==='SPEAKING')setState('SPEAKING');
  const u=new SpeechSynthesisUtterance(clean);
@@ -1158,7 +1184,7 @@ function speakSentenceFallback(clean,generation=VoiceOut.generation){ /* voce di
  u.onstart=()=>{VoiceOut.firstAudioAt=performance.now();VoiceOut.wordPulse()};
  u.onboundary=()=>VoiceOut.wordPulse();
  u.onend=u.onerror=()=>{if(state==='SPEAKING'&&!speechSynthesis.speaking&&!VoiceOut.queue.length)
-  setState(wakeOn?'LISTENING':'IDLE');resolve(generation===VoiceOut.generation)};
+  setState(wakeOn?'LISTENING':'IDLE');settle(generation===VoiceOut.generation)};
  speechSynthesis.speak(u)})}
 function speak(text){if(!speakOn)return;
  stopSpeaking();
@@ -1166,10 +1192,22 @@ function speak(text){if(!speakOn)return;
 function stopSpeaking(){VoiceOut.stop();
  if(window.speechSynthesis)speechSynthesis.cancel();
  speakingUntil=0;if(state==='SPEAKING')setState('IDLE')}
+/* Barge-in vero: ferma TTS, abortisce la richiesta LLM in corso (niente
+   fallback che la riavvii) e cattura subito il nuovo turno di Andrea. */
+function interruptForBargeIn(){
+ stopSpeaking();abortActiveSend();
+ commandMode=true;heardFinal='';
+ vadSpeechStartedAt=performance.now();vadLastVoiceAt=vadSpeechStartedAt;
+ clearTimeout(silenceTimer);silenceTimer=null;vadTimerArmedFor=0;vadTimerDeadline=0;
+ setState('INTERRUPTED',700);
+ setTimeout(()=>{if(state==='INTERRUPTED')setState('LISTENING')},720);
+ $('transcript').textContent='La ascolto, signore…';
+ if(!rec)startRecognition(wakeOn)}
 /* ---------- voce browser: wake word, VAD silenzio, barge-in, AnalyserNode ---------- */
 let wakeOn=false,rec=null,micStream=null,analyser=null,voiceCtx=null;
 let heardFinal='',silenceTimer=null,commandMode=false,recStartedAt=0;
 let vadNoiseFloor=.012,vadLastVoiceAt=0,vadSpeechStartedAt=0,vadEndpointAt=0,vadSendAt=0;
+let vadTimerArmedFor=0,vadTimerDeadline=0;
 window.__jarvisLatencySamples=window.__jarvisLatencySamples||[];
 async function startAnalyser(){ /* livello audio REALE dal microfono */
  try{if(!micStream)micStream=await navigator.mediaDevices.getUserMedia({audio:{
@@ -1192,13 +1230,12 @@ async function startAnalyser(){ /* livello audio REALE dal microfono */
    if(rms<vadNoiseFloor*1.8)vadNoiseFloor=vadNoiseFloor*.97+rms*.03;
    const voiceThreshold=Math.max(.025,vadNoiseFloor*3.2);
    if(commandMode&&rms>voiceThreshold){if(!vadSpeechStartedAt)vadSpeechStartedAt=nowVad;
-    vadLastVoiceAt=nowVad;clearTimeout(silenceTimer)}
+    vadLastVoiceAt=nowVad;clearTimeout(silenceTimer);silenceTimer=null;
+    vadTimerArmedFor=0;vadTimerDeadline=0}
    else if(commandMode&&heardFinal.trim()&&vadLastVoiceAt)armSilenceVAD();
    /* barge-in: Andrea parla sopra JARVIS -> sintesi interrotta subito */
-   if(state==='SPEAKING'&&rms>.14&&Date.now()<speakingUntil-400){
-    stopSpeaking();setState('INTERRUPTED',700);
-    setTimeout(()=>{if(state==='INTERRUPTED')setState('LISTENING')},720);
-    $('transcript').textContent='La ascolto, signore…'}
+   if(state==='SPEAKING'&&rms>.14&&Date.now()<speakingUntil-400)
+    interruptForBargeIn()
   })();
   return true}catch(e){return false}}
 function stopAnalyser(){if(micStream){micStream.getTracks().forEach(t=>t.stop());
@@ -1208,19 +1245,28 @@ function requiredSilenceMs(text){const t=(text||'').trim();
  if(/[,;:]$/.test(t))return 620;
  if(/\b(e|ma|perché|quindi|poi|se|che|di|a|con)$/i.test(t))return 900;
  return t.length<24?520:t.length>90?430:650}
-function armSilenceVAD(){clearTimeout(silenceTimer);
+function armSilenceVAD(){
  const wait=requiredSilenceMs(heardFinal);
+ /* Deadline dal fine-parlato reale (ultimo frame sopra soglia), non da
+    adesso; e niente riarmo a ogni frame dell'analyser: se il timer è
+    già armato per lo stesso fine-parlato/deadline, resta quello. */
+ const speechEnd=vadLastVoiceAt||performance.now();
+ const deadline=speechEnd+wait;
+ if(silenceTimer&&vadTimerArmedFor===speechEnd&&vadTimerDeadline===deadline)return;
+ clearTimeout(silenceTimer);
+ vadTimerArmedFor=speechEnd;vadTimerDeadline=deadline;
  silenceTimer=setTimeout(()=>{
+  silenceTimer=null;vadTimerArmedFor=0;vadTimerDeadline=0;
   if(!commandMode||!heardFinal.trim())return;
   const now=performance.now();
   if(vadLastVoiceAt&&now-vadLastVoiceAt<wait){armSilenceVAD();return}
   const cmd=heardFinal.trim();heardFinal='';commandMode=false;
-  vadEndpointAt=vadLastVoiceAt||now;vadSendAt=now;
+  vadEndpointAt=vadLastVoiceAt||speechEnd;vadSendAt=now;
   window.__jarvisLastTurn={speechEndAt:vadEndpointAt,sendAt:vadSendAt,
    endpointDelayMs:vadSendAt-vadEndpointAt,requiredSilenceMs:wait};
   vadSpeechStartedAt=0;vadLastVoiceAt=0;
   contextualHologram(cmd);send(cmd,true);if(!wakeOn)stopRecognition()
- },wait)}
+ },Math.max(0,deadline-performance.now()))}
 function handleTranscript(finalText,interim){
  const heard=(finalText+' '+interim).trim();
  if(!commandMode){ /* in attesa della wake word «Jarvis» */

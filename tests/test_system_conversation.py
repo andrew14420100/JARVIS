@@ -225,7 +225,7 @@ def test_provider_giu_degrada_in_locale(tmp_path):
         "ok": False, "error": "quota esaurita", "source": "none"}
     out = core.chat("Domanda senza provider disponibile")
     assert out["ok"] and out["degraded"] is True
-    assert out["provider_error"] == "quota esaurita"
+    assert "provider_error" not in out and "quota" not in str(out)
     assert core.conversation.get_thread(out["thread_id"])["message_count"] == 2
 
 

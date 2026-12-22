@@ -300,11 +300,36 @@ class JarvisCore:
     def set_state(self, state: str) -> str:
         self.state = state; self.events.publish("core.state", {"state": state}, "core"); return state
     # conversazione
+    # Allowlist pubblica chat/stream: diagnostica interna (provider, modello,
+    # attempted, fallback_errors, selection, scan, snapshot) non esce mai
+    # verso UI/API/voce; resta solo ciò che serve a mostrare la risposta.
+    _PUBLIC_CHAT_KEYS = (
+        "ok", "type", "content", "thread_id", "source", "task", "channel",
+        "local_intent", "local_meta", "cached", "degraded", "partial",
+        "context_stats", "budget", "background_jobs_human", "memories_used",
+        "user_message", "retry_after_seconds", "queue_suggested", "suspended")
+    _SAFE_PUBLIC_ERRORS = {"Messaggio vuoto, signore.",
+                           "Risposta interrotta, signore."}
+
+    @classmethod
+    def _public_chat(cls, result: dict) -> dict:
+        out = {k: result[k] for k in cls._PUBLIC_CHAT_KEYS if k in result}
+        if result.get("error") in cls._SAFE_PUBLIC_ERRORS:
+            out["error"] = result["error"]
+        return out
+
+    @staticmethod
+    def _channel(channel: str | None) -> str:
+        return "voice" if channel == "voice" else "text"
+
     def _finish_turn(self, thread_id: str, text: str, reply: str, base: dict,
-                     provider: str = "", model: str = "") -> dict:
+                     provider: str = "", model: str = "",
+                     channel: str = "text") -> dict:
         """Salva la risposta nel thread e completa la risposta con thread/budget."""
         explicit = bool(re.search(r"(?i)dettagli tecnici|log|percorsi|provider|diagnostica", text or ""))
-        reply = sanitize_conversational(reply, explicit_technical=explicit).text
+        reply = sanitize_conversational(
+            reply, channel=self._channel(channel),
+            explicit_technical=explicit).text
         base["content"] = reply
         self.conversation.add_message(thread_id, "assistant", reply,
                                       provider=provider, model=model)
@@ -315,10 +340,12 @@ class JarvisCore:
         base.setdefault("context_stats", {"messages_used": 0, "summary_used": False,
                                           "memories_used": 0, "tokens_est": 0})
         base["budget"] = self.conversation.budget_status()
-        return base
+        base["channel"] = self._channel(channel)
+        return self._public_chat(base)
 
     def chat(self, text: str, history: list[dict] | None = None,
-             thread_id: str | None = None, project: str | None = None) -> dict:
+             thread_id: str | None = None, project: str | None = None,
+             channel: str = "text") -> dict:
         """Conversazione continua persistente.
 
         Retrocompatibile: `chat(text)` e `chat(text, history)` funzionano come
@@ -327,8 +354,10 @@ class JarvisCore:
         storico. Restituisce sempre thread_id, context_stats e budget.
         """
         text = (text or "").strip()
+        channel = self._channel(channel)
         if not text:
-            return {"ok": False, "error": "Messaggio vuoto, signore.", "thread_id": thread_id}
+            return {"ok": False, "error": "Messaggio vuoto, signore.",
+                    "thread_id": thread_id, "channel": channel}
         scan = self.security.scan_untrusted(text)
         conv = self.conversation
         thread = conv.ensure_thread(thread_id, title_hint=text, project=project)
@@ -348,7 +377,7 @@ class JarvisCore:
                      "background_jobs_human":
                          self.background_jobs_human()
                          if local["intent"] in ("news", "how_are_you") else []},
-                    provider="locale")
+                    provider="locale", channel=channel)
             low = text.lower()
             # Comandi di sistema con dati reali, senza modello (come prima).
             if re.search(r"(come sta il computer|stato del (computer|pc|sistema)|cpu|ram|memoria del pc)", low):
@@ -358,7 +387,7 @@ class JarvisCore:
                 self.memory.add(f"Andrea: {text}\nJARVIS: {reply}", "conversation")
                 return self._finish_turn(tid, text, reply,
                     {"source": "system-monitor-reale", "snapshot": snap,
-                     "injection_scan": scan}, provider="system-monitor")
+                     "injection_scan": scan}, provider="system-monitor", channel=channel)
             if low.startswith(("correzione:", "impara che", "impara:")):
                 correction = re.sub(r"(?i)^(correzione:|impara che|impara:)\s*", "", text)
                 learning = self.agents.learnings.capture_correction(correction)
@@ -369,7 +398,7 @@ class JarvisCore:
                     "e diventerà regola operativa appena la approva. "
                     f"(id {learning['id']})",
                     {"source": "auto-learning", "learning": learning,
-                     "injection_scan": scan}, provider="auto-learning")
+                     "injection_scan": scan}, provider="auto-learning", channel=channel)
             if low.startswith("ricorda che") or low.startswith("ricordati che"):
                 saved = self.memory.add(text, "long_term", title="Preferenza dichiarata",
                                         source="user", confidence=1.0,
@@ -377,7 +406,7 @@ class JarvisCore:
                 return self._finish_turn(tid, text,
                     "Memorizzato, signore. Lo ricorderò anche dopo il riavvio.",
                     {"source": "memory", "memory": saved, "injection_scan": scan},
-                    provider="memory")
+                    provider="memory", channel=channel)
             # Turno analizzato (euristica dichiarata) + incarichi background:
             # lettura istantanea, la conversazione non aspetta gli agenti.
             turn = analyze_turn(text, conv.messages(tid)[-7:-1])
@@ -395,7 +424,7 @@ class JarvisCore:
                 return self._finish_turn(tid, text, reply,
                     {"source": "stato-incarichi-reale", "background_jobs": jobs,
                      "background_jobs_human": jobs_human, "turn": turn,
-                     "injection_scan": scan}, provider="orchestrator-status")
+                     "injection_scan": scan}, provider="orchestrator-status", channel=channel)
             if turn["flags"]["memory_question"]:
                 # Trasparenza memoria: provenienza citabile o vuoto onesto,
                 # mai un ricordo inventato dal modello.
@@ -417,7 +446,7 @@ class JarvisCore:
                 return self._finish_turn(tid, text, reply,
                     {"source": "memoria-provenienza", "recall": recall,
                      "background_jobs_human": jobs_human, "turn": turn,
-                     "injection_scan": scan}, provider="memory")
+                     "injection_scan": scan}, provider="memory", channel=channel)
             if turn["flags"]["correction"] and re.search(
                     r"(?i)\b(preferisco|d'ora in poi|sempre|mai più|voglio che)\b", text):
                 # Correzione con preferenza stabile: proposta Auto Learning
@@ -443,7 +472,7 @@ class JarvisCore:
                      "context_stats": {"messages_used": 0, "summary_used": False,
                                        "memories_used": 0, "tokens_est": 0,
                                        "history_imported": imported, "cache_hit": True}},
-                    provider="cache", model=hit["model"])
+                    provider="cache", model=hit["model"], channel=channel)
             # Budget giornaliero esaurito: degrado elegante locale, filo salvato.
             budget = conv.budget_status()
             if budget["exhausted"]:
@@ -456,7 +485,7 @@ class JarvisCore:
                      "context_stats": {"messages_used": 0, "summary_used": bool(thread.get("summary")),
                                        "memories_used": 0, "tokens_est": 0,
                                        "history_imported": imported}},
-                    provider="locale-degradato")
+                    provider="locale-degradato", channel=channel)
             # Compressione incrementale + contesto economico entro budget token.
             conv.maybe_summarize(tid)
             messages, stats = conv.build_context(tid, text, persona=PERSONA,
@@ -473,6 +502,9 @@ class JarvisCore:
                 self.events.publish("provider.degraded",
                                     {"attempted": out.get("attempted")}, "core")
             conv.record_usage(stats["tokens_est"] + estimate_tokens(out.get("content", "")))
+            if out.get("ok") and not sanitize_conversational(
+                    out.get("content", ""), channel=channel).text.strip():
+                out = {**out, "ok": False, "error": "risposta vuota o solo think"}
             if out.get("ok"):
                 reply = out.get("content", "")
                 self.memory.add(f"Andrea: {text}\nJARVIS: {reply}", "conversation")
@@ -484,7 +516,7 @@ class JarvisCore:
                             "context_stats": stats, "injection_scan": scan})
                 return self._finish_turn(tid, text, reply, out,
                                          provider=out.get("provider", ""),
-                                         model=out.get("model", ""))
+                                         model=out.get("model", ""), channel=channel)
             # Provider irraggiungibile/quota: risposta locale onesta, thread intatto.
             reply = conv.degraded_reply(tid, text, reason="provider",
                                         background_jobs=jobs)
@@ -494,19 +526,22 @@ class JarvisCore:
                  "background_jobs_human": jobs_human, "turn": turn,
                  "memories_used": stats["memories_used"], "context_stats": stats,
                  "injection_scan": scan},
-                provider="locale-degradato")
+                provider="locale-degradato", channel=channel)
         finally:
             self._chat_finished()
 
     def chat_stream(self, text: str, history: list[dict] | None = None,
                     thread_id: str | None = None,
-                    project: str | None = None) -> Iterator[dict]:
-        """Streaming sul router cloud (source dichiarata), salvato nel thread.
+                    project: str | None = None,
+                    channel: str = "text") -> Iterator[dict]:
+        """Streaming sul router cloud, salvato nel thread prima del done.
 
-        Usa lo stesso contesto compresso di `chat`; il primo chunk dichiara
-        thread_id/context_stats/budget, l'ultimo chunk del router resta suo.
+        Canale voice/text propagato UI->API->core->router (deadline e
+        sanitizzazione diversi). Verso fuori solo allowlist pubblica:
+        provider/modello/attempted/fallback_errors restano interni.
         """
         text = (text or "").strip()
+        channel = self._channel(channel)
         conv = self.conversation
         thread = conv.ensure_thread(thread_id, title_hint=text, project=project)
         tid, project = thread["id"], project or thread.get("project")
@@ -524,7 +559,7 @@ class JarvisCore:
                                          "memories_used": 0, "tokens_est": 0,
                                          "history_imported": imported},
                        "budget": conv.budget_status()}
-                local_content=sanitize_conversational(local["content"]).text
+                local_content=sanitize_conversational(local["content"], channel=channel).text
                 conv.add_message(tid, "assistant", local_content,
                                  provider="locale")
                 yield {"type": "delta", "content": local_content,
@@ -547,7 +582,7 @@ class JarvisCore:
             recall=self.memory.recall_with_provenance(text,limit=3)
             strong=[h for h in recall["memories"] if h.get("score",0)>=0.05]
             reply=("Certo, signore: "+strong[0]["content"][:220]) if strong else "Su questo non risulta nulla nella mia memoria, signore."
-            reply=sanitize_conversational(reply).text
+            reply=sanitize_conversational(reply, channel=channel).text
             yield {"type":"thread","thread_id":tid,"source":"memory"}
             conv.add_message(tid,"assistant",reply,provider="memory")
             yield {"type":"delta","content":reply,"thread_id":tid,"source":"memory"}
@@ -563,53 +598,103 @@ class JarvisCore:
         messages, stats = conv.build_context(
             tid, text, persona=PERSONA, project=project, background_jobs=jobs)
         stats["history_imported"] = imported
-        yield {"type": "thread", "thread_id": tid, "context_stats": stats,
-               "background_jobs_human": describe_background_jobs(jobs),
-               "budget": conv.budget_status(), "source": "cloud", "task": task}
+        yield self._public_chat(
+            {"type": "thread", "thread_id": tid, "context_stats": stats,
+             "background_jobs_human": describe_background_jobs(jobs),
+             "budget": conv.budget_status(), "source": "cloud",
+             "task": task, "channel": channel})
         if not text:
-            yield {"type": "error", "error": "Messaggio vuoto, signore.", "thread_id": tid}
+            yield {"type": "error", "error": "Messaggio vuoto, signore.",
+                   "thread_id": tid, "channel": channel}
+            yield {"type": "done", "thread_id": tid, "degraded": True,
+                   "channel": channel}
             return
         self._chat_started(); self.set_state("thinking")
-        collected: list[str] = []; saw_error = None; stream_san = StreamingSanitizer()
-        provider = model = ""; saved = False
-        try:
-            for chunk in self.providers.chat_stream(messages, text, task, channel="voice"):
-                if chunk.get("type") == "delta":
-                    clean = stream_san.feed(chunk.get("content", ""))
-                    if not clean:
-                        continue
-                    collected.append(clean)
-                    provider = chunk.get("provider", provider)
-                    model = chunk.get("model", model)
-                    yield {**chunk, "content": clean, "thread_id": tid}
-                elif chunk.get("type") == "done":
-                    provider = chunk.get("provider", provider)
-                    model = chunk.get("model", model)
-                    tail = stream_san.flush()
-                    if tail:
-                        collected.append(tail)
-                        yield {"type": "delta", "content": tail, "thread_id": tid,
-                               "source": chunk.get("source", "cloud"),
-                               "provider": provider, "model": model, "task": task}
-                    yield {**chunk, "thread_id": tid}
-                elif chunk.get("type") == "error":
-                    saw_error = chunk
-                    if collected:
-                        yield {**chunk, "thread_id": tid,
-                               "error": "Risposta interrotta, signore."}
-            if collected and not saved:
-                reply = "".join(collected)
-                conv.add_message(tid, "assistant", reply, provider=provider or "cloud")
-                conv.record_usage(stats["tokens_est"] + estimate_tokens(reply))
-                self.memory.add(f"Andrea: {text}\nJARVIS: {reply}", "conversation")
-                saved = True
-            elif saw_error and not collected:
-                reply = sanitize_conversational(conv.degraded_reply(tid, text, reason="provider", background_jobs=jobs)).text
-                conv.add_message(tid, "assistant", reply, provider="locale-degradato")
+        collected: list[str] = []
+        saw_error = None
+        stream_san = StreamingSanitizer(channel=channel)
+        provider = model = ""
+        saved = False
+
+        def save_reply(reply: str, *, degraded: bool = False) -> None:
+            nonlocal saved
+            if saved:
+                return
+            conv.add_message(
+                tid, "assistant", reply,
+                provider="locale-degradato" if degraded else (provider or "cloud"),
+                model=model)
+            if degraded:
                 conv.record_usage(degraded=True)
-                yield {"type": "delta", "content": reply, "thread_id": tid,
-                       "source": "locale-degradato", "degraded": True, "task": task}
-                yield {"type": "done", "thread_id": tid,
-                       "source": "locale-degradato", "task": task}
+            else:
+                conv.record_usage(stats["tokens_est"] + estimate_tokens(reply))
+                self.memory.add(f"Andrea: {text}\nJARVIS: {reply}",
+                                "conversation")
+            saved = True
+
+        try:
+            try:
+                for chunk in self.providers.chat_stream(
+                        messages, text, task, channel=channel):
+                    ctype = chunk.get("type")
+                    if ctype == "delta":
+                        provider = chunk.get("provider", provider)
+                        model = chunk.get("model", model)
+                        clean = stream_san.feed(chunk.get("content", ""))
+                        if not clean:
+                            continue
+                        collected.append(clean)
+                        yield self._public_chat(
+                            {"type": "delta", "content": clean,
+                             "thread_id": tid, "source": "cloud",
+                             "task": task, "channel": channel})
+                    elif ctype == "done":
+                        provider = chunk.get("provider", provider)
+                        model = chunk.get("model", model)
+                        tail = stream_san.flush()
+                        if tail:
+                            collected.append(tail)
+                            yield self._public_chat(
+                                {"type": "delta", "content": tail,
+                                 "thread_id": tid, "source": "cloud",
+                                 "task": task, "channel": channel})
+                        break
+                    elif ctype == "error":
+                        saw_error = chunk
+                        break
+                    # Altri tipi (route/selection/...): interni, mai fuori.
+            except Exception as exc:  # stream rotto: parziale o degrado
+                saw_error = {"type": "error", "error": str(exc)}
+            reply = "".join(collected).strip()
+            if reply:
+                # Done SOLO dopo il salvataggio; errore dopo contenuto =
+                # done parziale, mai un secondo provider che ripete.
+                save_reply("".join(collected))
+                yield self._public_chat(
+                    {"type": "done", "thread_id": tid, "source": "cloud",
+                     "task": task, "channel": channel,
+                     **({"partial": True} if saw_error else {})})
+            else:
+                # Vuoto o solo <think>: degrado onesto salvato, poi done.
+                reply = sanitize_conversational(
+                    conv.degraded_reply(tid, text, reason="provider",
+                                        background_jobs=jobs),
+                    channel=channel).text
+                save_reply(reply, degraded=True)
+                yield self._public_chat(
+                    {"type": "delta", "content": reply, "thread_id": tid,
+                     "source": "locale-degradato", "degraded": True,
+                     "task": task, "channel": channel})
+                yield self._public_chat(
+                    {"type": "done", "thread_id": tid,
+                     "source": "locale-degradato", "degraded": True,
+                     "task": task, "channel": channel})
         finally:
+            # Disconnessione/barge-in a metà stream: il parziale già
+            # emesso resta nel thread, niente done inventato.
+            if collected and not saved:
+                try:
+                    save_reply("".join(collected))
+                except Exception:
+                    pass
             self._chat_finished()

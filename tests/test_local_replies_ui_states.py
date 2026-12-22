@@ -175,8 +175,8 @@ def test_degrado_complesso_senza_gergo_tecnico(tmp_path):
     assert_human(out["content"])  # niente quota/provider/budget ad Andrea
     assert "novità" in out["content"]  # alternativa locale offerta
     assert "filo è salvato" in out["content"]
-    # La diagnostica tecnica resta nei metadati, non nel testo parlato.
-    assert "429" in out["provider_error"]
+    # Allowlist pubblica: diagnostica tecnica fuori dall'output chat.
+    assert "provider_error" not in out and "429" not in str(out)
     assert core.ui_state()["state"] in ("RECONNECTING", "OFFLINE", "IDLE", "BOOT", "WARNING")
 
 

@@ -31,3 +31,20 @@
 | Video 15 turni | app reale, prompt iniettati UI, audio Piper muxato |
 | Sound Blaster/iPhone PC spento/Ehiweb | non verificati, serve hardware/numero |
 | Voce/grafica definitiva | in attesa scelta Andrea |
+
+## Audit successivo (isolato, solo jarvis-foundation)
+- Stop TTS: resolver registrati e risolti da `stop()` per backend WebAudio e
+  fallback `speechSynthesis`; niente deadlock né secondo loop concorrente.
+- VAD: niente riarmo a ogni frame, deadline dal fine-parlato reale;
+  barge-in cattura il nuovo turno e abortisce la richiesta LLM in corso
+  senza fallback che la riavvii.
+- Canale `voice`/`text` propagato UI -> API -> core -> router/provider.
+- Core: allowlist pubblica chat/stream (fuori provider/modello/attempted/
+  fallback_errors), `done` solo dopo salvataggio, vuoto/solo-think degrada
+  con delta+done, errore parziale salva ed emette `done` parziale.
+- Cloud: deadline primo token con fallback solo pre-emissione, usage
+  riportato o stimato dichiarato e registrato, p50/p95 reali dai campioni
+  primo-token (niente media*1.6), vision solo per modelli multimodali reali.
+- Regressioni: `tests/test_audit_regressions_20261222.py` (prima 14 fallite,
+  poi verdi); suite completa locale 449 passed, 6 skipped.
+- Nessun merge, nessuna modifica AWS/produzione, nessun servizio a pagamento.

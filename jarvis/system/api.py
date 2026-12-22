@@ -2,7 +2,7 @@
 from __future__ import annotations
 import json
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 from fastapi import APIRouter, HTTPException
 from fastapi.responses import FileResponse, Response, StreamingResponse
 from pydantic import BaseModel
@@ -17,6 +17,7 @@ router = APIRouter(prefix="/api/system", tags=["jarvis-system"])
 class ChatIn(BaseModel):
     text: str; history: list[dict] = []
     thread_id: str | None = None; project: str | None = None
+    channel: Literal["voice", "text"] = "text"
 class ThreadIn(BaseModel): title: str = ""; project: str | None = None
 class ActivityIn(BaseModel):
     title: str; status: str = "aperta"; project: str | None = None
@@ -89,11 +90,11 @@ def model_updates(): return core.models.check_updates()
 def binary_download(): return core.inference.download_binary()
 @router.post("/chat")
 def chat(body: ChatIn):
-    return core.chat(body.text, body.history, thread_id=body.thread_id, project=body.project)
+    return core.chat(body.text, body.history, thread_id=body.thread_id, project=body.project, channel=body.channel)
 @router.post("/chat/stream")
 def chat_stream(body: ChatIn):
     def gen():
-        for chunk in core.chat_stream(body.text, body.history, thread_id=body.thread_id, project=body.project):
+        for chunk in core.chat_stream(body.text, body.history, thread_id=body.thread_id, project=body.project, channel=body.channel):
             yield json.dumps(chunk, ensure_ascii=False) + "\n"
     return StreamingResponse(gen(), media_type="application/x-ndjson")
 # conversazione persistente: thread, attività collegate, budget/cache

@@ -19,8 +19,11 @@ docs/PROVIDERS.md; qui c'è l'equivalente leggero (router + cooldown + budget).
 from __future__ import annotations
 
 import hashlib
+import inspect
 import json
+import math
 import os
+import queue
 import re
 import sqlite3
 import threading
@@ -287,6 +290,12 @@ class QuotaTracker:
             CREATE INDEX IF NOT EXISTS idx_router_checkpoints
               ON router_checkpoints(status, next_retry_at);
             """)
+            # Migrazione additiva: campioni reali di primo token per p50/p95.
+            cols = {r[1] for r in c.execute(
+                "PRAGMA table_info(provider_events)")}
+            if "first_token_ms" not in cols:
+                c.execute("ALTER TABLE provider_events "
+                          "ADD COLUMN first_token_ms REAL")
             c.commit()
 
     def record(self, provider: str, tokens: int = 0, neurons: float = 0) -> None:
@@ -351,7 +360,8 @@ class QuotaTracker:
     def record_attempt(self, provider: str, model: str = "", *, task: str = "",
                        ok: bool, error_kind: str = "", latency_ms: float | None = None,
                        tokens: int = 0, neurons: float = 0, cost_eur: float = 0.0,
-                       detail: str = "") -> None:
+                       detail: str = "",
+                       first_token_ms: float | None = None) -> None:
         now = time.time()
         cols = {"quota_errors": error_kind == "quota",
                 "timeouts": error_kind == "timeout",
@@ -381,11 +391,11 @@ class QuotaTracker:
                ("" if ok else _redact(str(detail))[:300]),
                "ok" if ok else (error_kind or "error"), now,
                int(tokens or 0), float(neurons or 0), float(cost_eur or 0)))
-            c.execute("INSERT INTO provider_events(ts,provider,model,task,event,detail,latency_ms)"
-                      " VALUES(?,?,?,?,?,?,?)",
+            c.execute("INSERT INTO provider_events(ts,provider,model,task,event,detail,latency_ms,first_token_ms)"
+                      " VALUES(?,?,?,?,?,?,?,?)",
                       (now, provider, model or "", task,
                        "success" if ok else f"error:{error_kind or 'unknown'}",
-                       _redact(str(detail))[:500], latency_ms))
+                       _redact(str(detail))[:500], latency_ms, first_token_ms))
             c.commit()
 
     def record_event(self, provider: str, event: str, *, model: str = "",
@@ -405,10 +415,30 @@ class QuotaTracker:
         with self._lock, sqlite3.connect(self.path) as c:
             c.row_factory = sqlite3.Row
             rows = [dict(r) for r in c.execute(q, args).fetchall()]
+        # p50/p95 REALI dai campioni di primo token registrati: nessuna
+        # stima da media. Senza campioni restano None (prior dichiarato).
+        with self._lock, sqlite3.connect(self.path) as c:
+            samples: dict[tuple[str, str], list[float]] = {}
+            for prov, model, ms in c.execute(
+                    "SELECT provider,model,first_token_ms FROM provider_events "
+                    "WHERE first_token_ms IS NOT NULL"):
+                samples.setdefault((prov, model or ""), []).append(float(ms))
+
+        def pct(values: list[float], p: float) -> float | None:
+            if not values:
+                return None
+            ordered = sorted(values)
+            idx = max(0, math.ceil(p / 100 * len(ordered)) - 1)
+            return round(ordered[idx], 1)
+
         for r in rows:
             req = r["requests"] or 0
             r["avg_latency_ms"] = round(r["total_latency_ms"] / req, 1) if req else None
             r["success_rate"] = round(r["successes"] / req, 3) if req else None
+            vals = samples.get((r["provider"], r["model"] or ""), [])
+            r["first_token_samples"] = len(vals)
+            r["p50_first_token_ms"] = pct(vals, 50)
+            r["p95_first_token_ms"] = pct(vals, 95)
         return rows
 
     def events(self, limit: int = 100, provider: str | None = None) -> list[dict]:
@@ -525,11 +555,28 @@ class CloudProvider:
     def model_for(self, task: str) -> str:
         return ""
 
+    def supports_vision(self, task: str = "vision") -> bool:
+        """Vision reale dal modello effettivo, non dal nome del compito.
+
+        Un modello testuale (es. gpt-oss) non diventa vision perché il task
+        si chiama "vision": contano solo modelli multimodali dichiarati.
+        """
+        model = ""
+        try:
+            model = str(self.model_for(task) or "").lower()
+        except Exception:
+            return False
+        return bool(re.search(
+            r"(vision|llava|moondream|pixtral|qwen[^/]*[-_]vl|"
+            r"llama-3\.2-[^/]*vision|gemini-|gpt-4o|claude-3|"
+            r"internvl|minicpm-v|smolvlm|paligemma)", model))
+
     def chat(self, messages: list[dict], task: str) -> dict:
         raise NotImplementedError
 
     def chat_stream(self, messages: list[dict], task: str,
-                    timeout_s: float | None = None) -> Iterator[dict]:
+                    timeout_s: float | None = None,
+                    channel: str = "text") -> Iterator[dict]:
         """Fallback non-streaming dichiarato: un solo delta, mai duplicato."""
         out = self.chat(messages, task)
         if out.get("content"):
@@ -600,8 +647,8 @@ class HuggingFaceInference(CloudProvider):
         return {"ok": True, "content": data["choices"][0]["message"].get("content", ""),
                 "provider": self.name, "model": self.model, "usage": data.get("usage", {})}
 
-    def chat_stream(self, messages, task, timeout_s=None):
-        prof = profile_for(task, "voice")
+    def chat_stream(self, messages, task, timeout_s=None, channel="text"):
+        prof = profile_for(task, channel if channel in ("voice", "text") else "text")
         with http_client(timeout=timeout_s or prof.attempt_timeout_s) as c:
             with c.stream("POST", "https://router.huggingface.co/v1/chat/completions",
                           headers={"Authorization": f"Bearer {self.token}"},
@@ -664,9 +711,9 @@ class OpenAICompatFree(CloudProvider):
         return {"ok": True, "content": data["choices"][0]["message"].get("content", ""),
                 "provider": self.name, "model": model, "usage": data.get("usage", {})}
 
-    def chat_stream(self, messages, task, timeout_s=None):
+    def chat_stream(self, messages, task, timeout_s=None, channel="text"):
         model = self.model_for(task)
-        prof = profile_for(task, "voice")
+        prof = profile_for(task, channel if channel in ("voice", "text") else "text")
         with http_client(timeout=timeout_s or prof.attempt_timeout_s) as c:
             with c.stream("POST", f"{self.base.rstrip('/')}/chat/completions",
                           headers={"Authorization": f"Bearer {self.key}"},
@@ -730,8 +777,8 @@ class AnonymousTrialProvider(CloudProvider):
                 "provider": self.name, "model": data.get("model", self.model),
                 "usage": data.get("usage", {})}
 
-    def chat_stream(self, messages, task, timeout_s=None):
-        prof = profile_for(task, "voice")
+    def chat_stream(self, messages, task, timeout_s=None, channel="text"):
+        prof = profile_for(task, channel if channel in ("voice", "text") else "text")
         with http_client(timeout=timeout_s or prof.attempt_timeout_s,
                          follow_redirects=True) as c:
             with c.stream("POST", f"{self.base.rstrip('/')}/chat/completions",
@@ -1133,26 +1180,134 @@ class ProviderRouter:
                         default=0.0)
             model = provider.model_for(task)
             metric = metrics.get((provider.name, model)) or {}
-            avg = metric.get("avg_latency_ms")
+            supports_vision = getattr(provider, "supports_vision", None)
             candidates.append(Candidate(
                 name=provider.name, model=model,
                 quality=0.85 if task in ("reasoning", "coding", "planning") else 0.75,
                 privacy_tier=PRIVACY_TIERS.get(provider.name, "standard"),
-                configured=True, enabled=True, vision=(task == "vision"),
+                configured=True, enabled=True,
+                # Vision solo se il modello effettivo è multimodale.
+                vision=bool(supports_vision(task)) if callable(supports_vision) else False,
                 cooldown_until=self.quota.cooldown_until(provider.name),
                 budget_ratio=ratio,
-                p50_ms=float(avg) if avg else None,
-                # Le metriche persistenti hanno media, non p95: stima prudente
-                # dichiarata, sostituibile quando ci saranno percentili reali.
-                p95_ms=(float(avg) * 1.6 if avg else None),
+                # p50/p95 reali dai campioni primo-token; senza campioni
+                # None e il router usa il prior dichiarato, mai media*1.6.
+                p50_ms=metric.get("p50_first_token_ms"),
+                p95_ms=metric.get("p95_first_token_ms"),
                 success_rate=metric.get("success_rate"),
                 samples=int(metric.get("requests") or 0), chain_rank=rank))
         return candidates, by_name, errors
 
+    @staticmethod
+    def _estimate_usage(messages: list[dict], output: str,
+                        provider_name: str = "") -> dict:
+        """Usage stimato dichiarato (chars/4) quando il provider non lo dà."""
+        def chars(value) -> int:
+            if isinstance(value, str):
+                return len(value)
+            if isinstance(value, list):
+                return sum(chars(v.get("text", "")) if isinstance(v, dict)
+                           else chars(v) for v in value)
+            return 0
+        prompt = sum(chars(m.get("content", "")) for m in messages or []
+                     if isinstance(m, dict))
+        prompt_tokens = math.ceil(prompt / 4) if prompt else 0
+        completion_tokens = math.ceil(len(output or "") / 4) if output else 0
+        total = prompt_tokens + completion_tokens
+        return {"prompt_tokens": prompt_tokens,
+                "completion_tokens": completion_tokens,
+                "total_tokens": total, "estimated": True,
+                "neurons": (round(total * 0.05, 3)
+                            if provider_name.startswith("cloudflare") else 0.0)}
+
+    def _iter_provider_stream(self, provider, messages, task, timeout_s,
+                              channel, first_token_deadline_ms):
+        """Itera lo stream imponendo la deadline sul PRIMO contenuto.
+
+        Il provider gira in un thread daemon con coda limitata: se il primo
+        contenuto non arriva entro la deadline, il tentativo è abbandonato
+        PRIMA di emettere nulla e il router passa al successivo. Dopo la
+        prima emissione vale solo il timeout complessivo del tentativo:
+        niente fallback che duplichi una risposta già iniziata.
+        """
+        fn = provider.chat_stream
+        try:
+            params = inspect.signature(fn).parameters
+            accepts_channel = ("channel" in params or any(
+                v.kind is inspect.Parameter.VAR_KEYWORD
+                for v in params.values()))
+        except (TypeError, ValueError):
+            accepts_channel = False
+        items: queue.Queue = queue.Queue(maxsize=32)
+        stop = threading.Event()
+        end = object()
+
+        def offer(item) -> bool:
+            while not stop.is_set():
+                try:
+                    items.put(item, timeout=0.05)
+                    return True
+                except queue.Full:
+                    continue
+            return False
+
+        def produce():
+            try:
+                iterator = iter(
+                    fn(messages, task, timeout_s, channel=channel)
+                    if accepts_channel else fn(messages, task, timeout_s))
+                for chunk in iterator:
+                    if not offer(("chunk", chunk)):
+                        return
+            except BaseException as exc:  # propagata al consumatore
+                offer(("error", exc))
+            finally:
+                offer(("end", end))
+
+        thread = threading.Thread(target=produce, daemon=True,
+                                  name="jarvis-provider-stream")
+        thread.start()
+        started = time.monotonic()
+        first_deadline = started + max(0.001, first_token_deadline_ms / 1000)
+        attempt_deadline = (started + timeout_s) if timeout_s else None
+        emitted = False
+        try:
+            while True:
+                limit = attempt_deadline if emitted else min(
+                    first_deadline, attempt_deadline or first_deadline)
+                remaining = limit - time.monotonic()
+                if remaining <= 0:
+                    raise TimeoutError(
+                        "primo token oltre la deadline di "
+                        f"{first_token_deadline_ms:.0f}ms" if not emitted
+                        else "tentativo oltre il timeout")
+                try:
+                    kind, value = items.get(timeout=remaining)
+                except queue.Empty:
+                    raise TimeoutError(
+                        "primo token oltre la deadline di "
+                        f"{first_token_deadline_ms:.0f}ms" if not emitted
+                        else "tentativo oltre il timeout") from None
+                if kind == "end":
+                    return
+                if kind == "error":
+                    raise value
+                content = value.get("content") or "" if isinstance(value, dict) else ""
+                if content and not emitted:
+                    if time.monotonic() > first_deadline:
+                        raise TimeoutError(
+                            "primo token oltre la deadline di "
+                            f"{first_token_deadline_ms:.0f}ms")
+                    emitted = True
+                yield value
+        finally:
+            stop.set()
+
     def chat_stream(self, messages: list[dict], text: str,
-                    task: str = "conversation", *, channel: str = "voice",
+                    task: str = "conversation", *, channel: str = "text",
                     sensitive: bool = False, privacy_level: str | None = None,
-                    allowed_providers=None, complexity: int = 1) -> Iterator[dict]:
+                    allowed_providers=None, complexity: int = 1,
+                    first_token_deadline_ms: float | None = None) -> Iterator[dict]:
         """Streaming cloud selezionato da latency_router.
 
         Fallback solo prima del primo delta: dopo contenuto emesso un errore
@@ -1174,11 +1329,21 @@ class ProviderRouter:
             started = time.perf_counter()
             emitted = False
             first_ms = None
+            output_parts: list[str] = []
+            reported_usage: dict = {}
+            deadline_ms = (first_token_deadline_ms
+                           if first_token_deadline_ms is not None
+                           else plan.first_token_deadline_ms)
             try:
-                for chunk in provider.chat_stream(messages, task, timeout_s):
+                for chunk in self._iter_provider_stream(
+                        provider, messages, task, timeout_s, channel,
+                        deadline_ms):
+                    if isinstance(chunk.get("usage"), dict) and chunk["usage"]:
+                        reported_usage = chunk["usage"]
                     content = chunk.get("content") or ""
                     if not content:
                         continue
+                    output_parts.append(content)
                     if first_ms is None:
                         first_ms = (time.perf_counter() - started) * 1000
                     emitted = True
@@ -1202,10 +1367,17 @@ class ProviderRouter:
                     self.quota.set_cooldown(
                         name, retry_after_seconds(exc)
                         or float(ERROR_COOLDOWN_SECONDS[kind]), kind)
-                self.quota.record_attempt(name, model, task=task, ok=False,
-                                          error_kind=kind,
-                                          latency_ms=latency_ms,
-                                          detail=str(exc))
+                usage = self._estimate_usage(
+                    messages, "".join(output_parts), name) if emitted else {}
+                if emitted:
+                    self.quota.record(name, int(usage.get("total_tokens") or 0),
+                                      float(usage.get("neurons") or 0))
+                self.quota.record_attempt(
+                    name, model, task=task, ok=False, error_kind=kind,
+                    latency_ms=latency_ms, detail=str(exc),
+                    tokens=int(usage.get("total_tokens") or 0),
+                    neurons=float(usage.get("neurons") or 0),
+                    first_token_ms=first_ms)
                 errors.append(f"{name}: {kind}")
                 if emitted:
                     yield {"type": "error", "error": "Risposta interrotta, signore.",
@@ -1216,17 +1388,29 @@ class ProviderRouter:
                     return
                 continue
             latency_ms = (time.perf_counter() - started) * 1000
-            self.quota.record(name, 0, 0)
-            self.quota.record_attempt(name, model, task=task, ok=True,
-                                      latency_ms=latency_ms,
-                                      detail=f"stream first_token_ms={first_ms:.1f}")
+            if reported_usage.get("total_tokens"):
+                usage = {**reported_usage, "estimated": False}
+                usage.setdefault("neurons", round(
+                    int(usage["total_tokens"]) * 0.05, 3)
+                    if name.startswith("cloudflare") else 0.0)
+            else:
+                usage = self._estimate_usage(
+                    messages, "".join(output_parts), name)
+            self.quota.record(name, int(usage.get("total_tokens") or 0),
+                              float(usage.get("neurons") or 0))
+            self.quota.record_attempt(
+                name, model, task=task, ok=True, latency_ms=latency_ms,
+                tokens=int(usage.get("total_tokens") or 0),
+                neurons=float(usage.get("neurons") or 0),
+                first_token_ms=first_ms,
+                detail=f"stream first_token_ms={first_ms:.1f}")
             self.quota.clear_cooldown(name)
             self._last_provider = name
             yield {"type": "done", "provider": name, "model": model,
                    "source": "cloud", "task": task,
                    "attempted": list(attempted), "fallback_errors": errors,
                    "first_token_ms": round(first_ms or latency_ms, 1),
-                   "latency_ms": round(latency_ms, 1),
+                   "latency_ms": round(latency_ms, 1), "usage": usage,
                    "selection": {"deadline_ms": plan.first_token_deadline_ms,
                                  "attempts": [a[0] for a in plan.attempts]}}
             return
@@ -1314,6 +1498,11 @@ class ProviderRouter:
                 continue
             if not p.configured():
                 continue
+            if task == "vision" and not (
+                    callable(getattr(p, "supports_vision", None))
+                    and p.supports_vision(task)):
+                errors.append(f"{p.name}: modello non vision, escluso")
+                continue
             cooldown = self.quota.cooldown_until(p.name)
             if cooldown is not None:
                 errors.append(f"{p.name}: in cooldown per quota, riprova tra "
@@ -1332,9 +1521,10 @@ class ProviderRouter:
             started = time.perf_counter()
             try:
                 out = self._call_with_deadline(lambda p=p: p.chat(messages, task))
-                if not out or not out.get("ok"):
+                if not out or not out.get("ok") or not str(
+                        out.get("content") or "").strip():
                     raise RuntimeError(str((out or {}).get("error")
-                                           or "risposta provider non ok"))
+                                           or "risposta provider vuota/non ok"))
             except Exception as exc:  # failover: un provider giù non blocca gli altri
                 latency_ms = (time.perf_counter() - started) * 1000
                 kind = classify_provider_error(exc)

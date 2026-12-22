@@ -281,14 +281,14 @@ def test_chat_provenienza_memoria_citata_e_vuoto_onesto(tmp_path):
 def test_chat_richiesta_complessa_non_modello_piccolo(tmp_path):
     core, fake = make_core(tmp_path)
     out = core.chat("Ciao, poi dimmi tutto? E anche il resto?")
-    assert out["turn"]["flags"]["complex"] is True
+    assert out["ok"] and "turn" not in out  # analisi turno interna
     assert fake.calls[0]["task"] == "planning"
 
 
 def test_chat_correzione_preferenza_proposta_learning(tmp_path):
     core, fake = make_core(tmp_path)
     out = core.chat("No, correggo: d'ora in poi preferisco sempre risposte brevi")
-    assert out["ok"] and out["turn"]["flags"]["correction"] is True
+    assert out["ok"] and "turn" not in out  # analisi turno interna
     system = fake.calls[0]["messages"][0]["content"]
     assert "sta correggendo" in system
     proposals = core.workspace.learnings()
