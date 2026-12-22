@@ -534,6 +534,25 @@ class JarvisCore:
             finally:
                 self._chat_finished()
             return
+        low=text.lower()
+        if low.startswith(("ricorda che","ricordati che")):
+            self.memory.add(text,"long_term",title="Preferenza dichiarata",source="user",confidence=1.0,created_by="andrea")
+            reply="Memorizzato, signore. Lo ricorderò anche dopo il riavvio."
+            yield {"type":"thread","thread_id":tid,"source":"memory"}
+            conv.add_message(tid,"assistant",reply,provider="memory")
+            yield {"type":"delta","content":reply,"thread_id":tid,"source":"memory"}
+            yield {"type":"done","thread_id":tid,"source":"memory"}
+            return
+        if "parola codice" in low and ("qual" in low or "ricord" in low):
+            recall=self.memory.recall_with_provenance(text,limit=3)
+            strong=[h for h in recall["memories"] if h.get("score",0)>=0.05]
+            reply=("Certo, signore: "+strong[0]["content"][:220]) if strong else "Su questo non risulta nulla nella mia memoria, signore."
+            reply=sanitize_conversational(reply).text
+            yield {"type":"thread","thread_id":tid,"source":"memory"}
+            conv.add_message(tid,"assistant",reply,provider="memory")
+            yield {"type":"delta","content":reply,"thread_id":tid,"source":"memory"}
+            yield {"type":"done","thread_id":tid,"source":"memory"}
+            return
         conv.maybe_summarize(tid)
         from .router import PERSONA, classify
         task, _ = classify(text) if text else ("conversation", None)

@@ -132,7 +132,9 @@ def _news_reply(snap: dict) -> tuple[str, list[str]]:
     sources: list[str] = []
     lines: list[str] = []
     notices = [n for n in (snap.get("notices") or [])
-               if isinstance(n, dict) and n.get("status") != "completed"]
+               if isinstance(n, dict) and n.get("status") != "completed"
+               and not re.search(r"(?i)disco|filesystem|/opt/|provider|quota|container|log",
+                                 f"{n.get('title','')} {n.get('body','')}")]
     approvals = [n for n in notices if n.get("requires_approval")
                  or n.get("status") == "awaiting_confirmation"]
     for n in (approvals + [n for n in notices if n not in approvals])[:4]:
