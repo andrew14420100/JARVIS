@@ -30,6 +30,7 @@ from .security import SecurityEngine
 from .updater import Updater
 from .vision import VisionEngine
 from .voice import voice_capabilities
+from .latency_router import sanitize_conversational, StreamingSanitizer
 from .workspace import Workspace
 from . import windows as win
 
@@ -302,6 +303,9 @@ class JarvisCore:
     def _finish_turn(self, thread_id: str, text: str, reply: str, base: dict,
                      provider: str = "", model: str = "") -> dict:
         """Salva la risposta nel thread e completa la risposta con thread/budget."""
+        explicit = bool(re.search(r"(?i)dettagli tecnici|log|percorsi|provider|diagnostica", text or ""))
+        reply = sanitize_conversational(reply, explicit_technical=explicit).text
+        base["content"] = reply
         self.conversation.add_message(thread_id, "assistant", reply,
                                       provider=provider, model=model)
         base.setdefault("ok", True)
@@ -543,10 +547,13 @@ class JarvisCore:
             yield {"type": "error", "error": "Messaggio vuoto, signore.", "thread_id": tid}
             return
         self._chat_started(); self.set_state("thinking")
-        collected: list[str] = []; saw_error = None
+        collected: list[str] = []; saw_error = None; stream_san = StreamingSanitizer()
         try:
             for chunk in self.router.chat_stream(messages, text_for_route=text):
                 if chunk.get("type") == "delta":
+                    chunk = {**chunk, "content": stream_san.feed(chunk["content"])}
+                    if not chunk["content"]:
+                        continue
                     collected.append(chunk["content"])
                 elif chunk.get("type") == "error":
                     saw_error = chunk.get("error")
