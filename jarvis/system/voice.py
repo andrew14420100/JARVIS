@@ -29,6 +29,10 @@ import wave
 from pathlib import Path
 from typing import Any, Callable, Iterable, Optional
 
+from ..voice.italian import (StageLatencies, apply_volume_pcm16,
+                             normalize_for_speech_it, silence_pcm16,
+                             split_for_streaming)
+
 
 def _installed(name: str) -> bool:
     return importlib.util.find_spec(name) is not None
@@ -337,7 +341,9 @@ class PiperTTS:
                 "Piper/modello IT assente: voce dispositivo nel browser; telefonia muta dichiarata."}
 
     def synthesize_pcm16(self, text: str) -> Optional[bytes]:
-        text = (text or "").strip()
+        # Normalizzazione italiana sempre: date/numeri/valute in parole,
+        # altrimenti Piper li legge male o li salta (docs/VOCE-ITALIANA.md).
+        text = normalize_for_speech_it(text or "")
         if not text or not self.available:
             return None
         t0 = time.time()
@@ -346,7 +352,7 @@ class PiperTTS:
                 pcm = self._via_package(text) if _installed("piper") else self._via_binary(text)
             self.last_latency_ms = round((time.time() - t0) * 1000)
             self.last_error = None
-            return pcm
+            return apply_volume_pcm16(pcm, sample_rate=self.sample_rate)
         except Exception as exc:
             self.last_error = f"{type(exc).__name__}: {exc}"
             return None
@@ -449,35 +455,61 @@ def normalize_gain_pcm16(pcm: bytes, target_rms: float = 0.12,
 
 class LatencyTracker:
     """Latenze voce misurate (ms): ultimo, media, campioni. Nessun numero
-    inventato: finché non c'è una misura, i campi restano None."""
+    inventato: finché non c'è una misura, i campi restano None.
+
+    ``summary()`` aggiunge mediana/p95; per gli stadi separati
+    (wake/trascrizione/primo audio/interruzione) vedi ``StageLatencies``.
+    """
 
     def __init__(self) -> None:
         self.samples = 0
         self.last_ms: float | None = None
         self._avg: float | None = None
+        self._values: list[float] = []
 
     def record(self, ms: float) -> dict:
         self.samples += 1
         self.last_ms = round(ms)
         self._avg = ms if self._avg is None else \
             self._avg + (ms - self._avg) / self.samples
+        self._values.append(float(ms))
+        del self._values[:-200]
         return self.status()
 
     def status(self) -> dict:
         return {"samples": self.samples, "last_ms": self.last_ms,
                 "avg_ms": None if self._avg is None else round(self._avg)}
 
+    def summary(self) -> dict:
+        stage = StageLatencies()
+        for value in self._values:
+            stage.record("sintesi_frase", value)
+        return {**self.status(),
+                **{k: v for k, v in stage.summary()["sintesi_frase"].items()
+                   if k in ("median_ms", "p95_ms")}}
+
+
+# Latenze per stadio condivise dal processo (wake/STT/primo audio/stop).
+stage_latencies = StageLatencies()
+
 
 def synthesize_stream(tts: Any, text: str):
     """TTS progressivo per frasi: yield (frase, pcm16|None, latenza_ms).
 
-    JARVIS inizia a parlare alla prima frase mentre le altre si sintetizzano.
-    Se il motore è il fallback dichiarato, pcm è None e il chiamante lo dice.
+    JARVIS inizia a parlare alla prima frase mentre le altre si sintetizzano;
+    tra una frase e l'altra viene inserita la pausa prosodica esplicita
+    (punto > punto e virgola > virgola). Se il motore è il fallback
+    dichiarato, pcm è None e il chiamante lo dice.
     """
-    for sentence in split_sentences(text):
+    sample_rate = int(getattr(tts, "sample_rate", 22050) or 22050)
+    for chunk in split_for_streaming(normalize_for_speech_it(text or "")):
         t0 = time.time()
-        pcm = tts.synthesize_pcm16(sentence)
-        yield sentence, pcm, round((time.time() - t0) * 1000)
+        pcm = tts.synthesize_pcm16(chunk.text)
+        latency = round((time.time() - t0) * 1000)
+        stage_latencies.record("sintesi_frase", latency)
+        if pcm and chunk.pause_after_ms:
+            pcm = pcm + silence_pcm16(chunk.pause_after_ms, sample_rate)
+        yield chunk.text, pcm, latency
 
 
 def default_stt() -> FasterWhisperSTT:
@@ -499,11 +531,24 @@ def voice_capabilities(reference: str = "private/voices/jarvis.wav") -> dict[str
                       "note": "Ascolto sempre attivo solo se abilitato in UI, con "
                               "indicatore visibile e disattivazione immediata."},
         "stt": stt.status(),
-        "tts": {**tts.status(),
+        "tts": {**tts.status(), "http": tts.available, "endpoint": "/api/system/voice/tts" if tts.available else None,
                 "desktop_engine": "CosyVoice 3 (locale, percorso Windows)",
                 "reference_sample": str(ref), "reference_present": ref.is_file()},
         "audio_io": {"sounddevice": _installed("sounddevice"), "numpy": _installed("numpy")},
         "barge_in": True,
+        "italian_pipeline": {
+            "normalizzazione": "date/ore/numeri/valute/percentuali/ordinali/"
+                               "abbreviazioni/pronunce in parole italiane",
+            "streaming": "frasi con pause prosodiche esplicite, prima "
+                         "clausola corta per il primo audio",
+            "volume": "RMS costante con limiter e fade anti-click",
+            "sessione": "wake una volta, follow-up senza ripetere "
+                        "(WakeSession, default 12 s)",
+            "endpoint": "silenzio 0,42 s, 0,95 s se frase sospesa",
+            "eco": "correlazione col riferimento TTS + ducking -12 dB "
+                   "durante la verifica barge-in",
+            "latenze_ms": stage_latencies.summary(),
+        },
         "vad": "energia RMS adattiva con isteresi e silenzio configurabile",
         "browser": {"echo_cancellation": True, "noise_suppression": True,
                     "interim_transcript": True, "progressive_tts": "per frasi IT"},

@@ -1,22 +1,25 @@
 from __future__ import annotations
 
-import re
 import threading
 from typing import Any
 
+from .italian import normalize_for_speech_it, split_for_streaming
+
 
 class LocalTTS:
-    """Lazy local Kokoro TTS wrapper.
+    """Lazy local Kokoro TTS wrapper (voce italiana maschile di serie).
 
     The engine is optional and only loaded on a local desktop machine. This
     keeps the Emergent preview/backend independent from Torch/Kokoro.
+    Default: ``im_nicola`` (maschile italiano, Apache-2.0) a velocità calma;
+    prima era ``af_heart``/inglese, sbagliato per JARVIS italiano.
     """
 
     def __init__(
         self,
-        voice: str = "af_heart",
-        speed: float = 1.05,
-        lang_code: str = "a",
+        voice: str = "im_nicola",
+        speed: float = 0.98,
+        lang_code: str = "i",
         sample_rate: int = 24000,
     ) -> None:
         self.voice = voice
@@ -63,7 +66,8 @@ class LocalTTS:
 
     @staticmethod
     def _sentences(text: str) -> list[str]:
-        return [part.strip() for part in re.split(r"(?<=[.!?])\s+", text) if part.strip()]
+        return [c.text for c in split_for_streaming(
+            normalize_for_speech_it(text))]
 
     def _synthesize(self, text: str):
         import numpy as np
@@ -85,16 +89,33 @@ class LocalTTS:
 
         import sounddevice as sd
 
+        import numpy as np
+
         self._interrupt.clear()
-        segments = self._sentences(text) if streamed else [text.strip()]
+        chunks = (split_for_streaming(normalize_for_speech_it(text))
+                  if streamed else
+                  split_for_streaming(normalize_for_speech_it(text),
+                                      max_chars=10_000,
+                                      first_chunk_max=10_000))
         self._speaking.set()
         try:
-            for sentence in segments:
+            for chunk in chunks:
                 if self._interrupt.is_set():
                     break
-                audio = self._synthesize(sentence)
+                audio = self._synthesize(chunk.text)
                 if audio.size == 0 or self._interrupt.is_set():
                     continue
+                # Volume costante + limiter: Kokoro esce più basso di Edge.
+                peak = float(np.max(np.abs(audio))) or 1.0
+                rms = float(np.sqrt(np.mean(audio * audio))) or peak
+                gain = min(4.0, 0.16 / rms, 0.92 / peak)
+                audio = (audio * gain).astype(np.float32, copy=False)
+                if chunk.pause_after_ms:
+                    audio = np.concatenate([
+                        audio,
+                        np.zeros(int(self.sample_rate
+                                     * chunk.pause_after_ms / 1000),
+                                 dtype=np.float32)])
                 sd.play(audio, samplerate=self.sample_rate)
                 while True:
                     stream = sd.get_stream()

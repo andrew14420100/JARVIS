@@ -1097,10 +1097,10 @@ class ConversationEngine:
         """
         thread = self.get_thread(thread_id) or {}
         parts: list[str] = [
-            "Mi perdoni, signore: in questo momento non riesco a elaborare "
-            "una risposta completa a questa richiesta. Intanto resto "
-            "operativo qui: posso dirle le novità, le scadenze, lo stato "
-            "dei progetti e degli incarichi, e consultare la memoria."
+            "Mi perdoni, signore: su questa richiesta non riesco a "
+            "elaborare una risposta completa in questo momento. Resto "
+            "operativo in locale per novità, scadenze, progetti e memoria, "
+            "e riprendo appena possibile."
         ]
         summary = (thread.get("summary") or "").strip()
         if summary:

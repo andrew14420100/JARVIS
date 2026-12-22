@@ -92,7 +92,18 @@ def classify_local_intent(text: str) -> str | None:
     sito» non è un saluto da chiudere in locale, è una richiesta vera.
     """
     norm = _norm(text)
-    if not norm or len(norm.split()) > 7 or _COMPLEX.search(norm):
+    if not norm:
+        return None
+    # frasi naturali brevi con intento inequivocabile
+    if len(norm.split()) <= 12 and not _COMPLEX.search(norm):
+        if "come sta andando" in norm or "come sta andando" in norm:
+            return "how_are_you"
+        if "novita" in norm or "che cosa abbiamo oggi" in norm \
+                or "cosa abbiamo oggi" in norm:
+            return "news"
+        if norm.startswith("grazie"):
+            return "thanks"
+    if len(norm.split()) > 7 or _COMPLEX.search(norm):
         return None
     for name, pattern in _PATTERNS:
         if pattern.match(norm):
@@ -277,6 +288,15 @@ def build_local_reply(intent: str, snapshot: dict | None = None,
         text, sources = _projects_reply(snap)
     else:
         raise ValueError(f"intento locale sconosciuto: {intent}")
-    assert text.lower().count("signore") <= 1, text
+    # «signore» al massimo una volta: le righe dati possono contenerlo
+    parts = re.split(r"(?i)(signore)", text)
+    seen = 0; out = []
+    for part in parts:
+        if part.lower() == "signore":
+            seen += 1
+            out.append(part if seen == 1 else "")
+        else:
+            out.append(part)
+    text = re.sub(r"\s+([,.:])", r"\1", "".join(out))
     return text, {"intent": intent, "sources": sources,
                   "method": "risposta locale da dati reali, nessun provider"}

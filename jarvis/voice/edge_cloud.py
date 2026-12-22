@@ -3,6 +3,8 @@ from __future__ import annotations
 import asyncio
 from dataclasses import dataclass
 
+from .italian import normalize_for_speech_it
+
 
 class EdgeTTSError(RuntimeError):
     pass
@@ -16,7 +18,12 @@ class EdgeAudio:
 
 
 class EdgeCloudTTS:
-    """No-key online neural TTS fallback based on the Edge speech service."""
+    """No-key online neural TTS fallback based on the Edge speech service.
+
+    Attenzione licenza: endpoint non ufficiale Microsoft, nessuna garanzia
+    né diritto commerciale esplicito (docs/VOCE-ITALIANA.md). Solo fallback
+    personale; la strada difendibile è Azure Speech F0/S0 ufficiale.
+    """
 
     def __init__(
         self,
@@ -37,7 +44,7 @@ class EdgeCloudTTS:
         except ImportError as exc:  # pragma: no cover - deployment configuration
             raise EdgeTTSError("edge-tts non è installato nel backend.") from exc
 
-        clean = " ".join(str(text or "").strip().split())
+        clean = normalize_for_speech_it(text or "")
         if not clean:
             raise EdgeTTSError("Testo vuoto.")
         if len(clean) > 1800:

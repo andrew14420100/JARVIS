@@ -9,6 +9,8 @@ import httpx
 
 from jarvis.config.settings import get_settings
 from jarvis.voice import LocalSTT, WakeWordListener
+from jarvis.voice.conversation import is_stop_phrase
+from jarvis.voice.italian import WakeSession
 
 
 @dataclass(slots=True)
@@ -143,8 +145,13 @@ def main() -> None:
     }
     busy = threading.Event()
     shutting_down = threading.Event()
+    # Sessione continua: "Jarvis" una volta, poi follow-up senza ripeterlo
+    # finché non arriva uno stop esplicito o scade la finestra (12 s).
+    session = WakeSession(
+        followup_seconds=settings.listener_followup_silence_seconds)
 
     def end_session() -> None:
+        session.on_stop()
         busy.clear()
         print("[JARVIS LISTENER] STANDBY · in attesa di 'Jarvis'.")
 
@@ -152,6 +159,7 @@ def main() -> None:
         if busy.is_set():
             return
         busy.set()
+        session.on_wake()
         wake.pause()
         print("[JARVIS LISTENER] WAKE · sessione vocale attiva.")
 
@@ -195,7 +203,10 @@ def main() -> None:
                     continue
 
                 print(f"TU: {text}")
-                if _normalize(text) in stop_phrases:
+                session.on_user_turn()
+                if (_normalize(text) in stop_phrases
+                        or is_stop_phrase(text,
+                                          settings.listener_stop_phrases)):
                     end_session()
                     return
 
@@ -216,7 +227,13 @@ def main() -> None:
                 print(f"JARVIS: {reply.text}")
                 # If the remote cloned voice is still pending, the loop remains
                 # fully usable and immediately returns to microphone listening.
-                remote.speak(reply.text)
+                session.on_reply_start()
+                try:
+                    remote.speak(reply.text)
+                finally:
+                    # Da qui parte la finestra follow-up: niente "Jarvis"
+                    # da ripetere per il turno successivo.
+                    session.on_reply_end()
         finally:
             wake.resume()
             busy.clear()

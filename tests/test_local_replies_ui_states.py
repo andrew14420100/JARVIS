@@ -450,3 +450,16 @@ def test_auto_learning_solo_dopo_approvazione_entra_nel_contesto(tmp_path):
         tid, "Come scrivo i prezzi in euro?")
     assert stats["learnings_used"] == 1
     assert "prezzi" in messages[0]["content"]
+
+def test_intenti_naturali_brevi():
+    from jarvis.system.local_replies import classify_local_intent
+    assert classify_local_intent("Che cosa abbiamo oggi? Novità e scadenze, per favore.") == "news"
+    assert classify_local_intent("Come sta andando? Riassumi in due frasi.") == "how_are_you"
+    assert classify_local_intent("Grazie. Torna pure a riposo.") == "thanks"
+
+def test_boot_guard_e_tts_endpoint():
+    from pathlib import Path
+    ui = Path("jarvis/system/ui.html").read_text(encoding="utf-8")
+    assert "$('bootPhase')" in ui and "if(next==='BOOT'&&$('bootPhase'))" in ui
+    api = Path("jarvis/system/api.py").read_text(encoding="utf-8")
+    assert '"/voice/tts"' in api and "503" in api

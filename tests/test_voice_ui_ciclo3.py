@@ -84,7 +84,7 @@ def test_ui_tempo_reale_e_organigramma_svg():
 
 def test_ui_voce_streaming_e_chat_parallele():
     assert "/api/system/chat/stream" in UI
-    assert "primo token" in UI  # latenza misurata mostrata
+    assert "primo token" in UI  # latenza misurata (telemetria, non in scena)
     assert "speakSentence" in UI and "armSilenceVAD" in UI
     assert "jarvis" in UI.lower() and "wakeBtn" in UI and "micBtn" in UI
     assert "Sound Blaster" in UI  # limite microfono dichiarato in UI
@@ -92,12 +92,12 @@ def test_ui_voce_streaming_e_chat_parallele():
 
 
 def test_ui_sfera_neurale_viva_webgl():
-    # nodi su sfera, archi dinamici che si ricablano, impulsi viaggianti
+    # nodi in volume, archi dinamici che si ricablano, impulsi viaggianti
     for marker in ("nodePos", "makeArc", "arcBirth", "impA", "uFrac",
-                   "ricablaggio", "Fibonacci"):
+                   "ricablaggio", "filamenti 3D instanziati"):
         assert marker in UI, marker
-    # profondità volumetrica + alone cinematografico + transizioni di stato
-    assert "profondità volumetrica" in UI and "luce cinematografica" in UI
+    # profondità volumetrica + bloom selettivo + transizioni di stato
+    assert "strati di profondità" in UI and "bloom selettivo" in UI
     assert "TARGET=" in UI and "SPEAKING" in UI and "EXECUTING" in UI
     # reazione a voce ed eventi reali, qualità adattiva dispositivo/DPR/FPS
     assert "corePulse" in UI and "audioLevel" in UI

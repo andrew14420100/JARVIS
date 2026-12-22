@@ -4,7 +4,7 @@ import json
 from pathlib import Path
 from typing import Any
 from fastapi import APIRouter, HTTPException
-from fastapi.responses import FileResponse, StreamingResponse
+from fastapi.responses import FileResponse, Response, StreamingResponse
 from pydantic import BaseModel
 from .core import JarvisCore
 from .monitor import system_snapshot
@@ -196,6 +196,17 @@ def vision_analyze(question: str = "Cosa vede sullo schermo, signore?", confirma
     return core.vision.analyze(question, confirmation_token)
 @router.get("/voice/capabilities")
 def voice_caps(): return core.status()["voice"]
+class TtsIn(BaseModel): text: str
+@router.post("/voice/tts")
+def voice_tts(body: TtsIn):
+    """Audio TTS reale (Piper IT) per AnalyserNode UI; 503 dichiarato se assente."""
+    from .voice import PiperTTS, pcm16_to_wav
+    tts = PiperTTS(); pcm = tts.synthesize_pcm16(body.text[:1200])
+    if not pcm:
+        raise HTTPException(503, tts.status().get("fallback") or "TTS non disponibile")
+    return Response(pcm16_to_wav(pcm, tts.sample_rate), media_type="audio/wav",
+                    headers={"X-JARVIS-TTS-Engine": tts.name,
+                             "X-JARVIS-TTS-Latency-Ms": str(tts.last_latency_ms or "")})
 @router.post("/mic")
 def mic(enabled: bool):
     core.mic_enabled = enabled

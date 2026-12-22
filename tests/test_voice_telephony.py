@@ -159,10 +159,11 @@ def test_audiosocket_turno_completo_e_persistenza(tmp_path, monkeypatch):
     greeting = read_frames(sock, want_audio_bytes=1600)  # saluto TTS progressivo
     assert sum(len(p) for k, p in greeting if k == AS_AUDIO) >= 1600
     for _ in range(50):  # le frasi successive arrivano in streaming
-        if any("JARVIS in linea" in s for s in engine.spoken):
+        # testo normalizzato per la pronuncia italiana: JARVIS -> Giarvis
+        if any("Giarvis in linea" in s for s in engine.spoken):
             break
         read_frames(sock, timeout=0.2, want_audio_bytes=320)
-    assert any("JARVIS in linea" in s for s in engine.spoken)
+    assert any("Giarvis in linea" in s for s in engine.spoken)
 
     speech, _ = wav_to_pcm16(synthetic_speech_wav(1.2, 8000))
     send_audio(sock, speech + silence_pcm(1.2, 8000))  # parlato + silenzio VAD

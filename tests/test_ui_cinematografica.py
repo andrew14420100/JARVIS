@@ -24,7 +24,7 @@ def test_venti_stati_da_boot_a_shutdown():
     # ogni stato ha colore oro/ambra adattivo e parametri di movimento
     for st in EXPECTED_STATES:
         assert f"{st}:[" in UI, f"colore mancante per {st}"
-        assert f"{st}:{{amp:" in UI, f"TARGET mancante per {st}"
+        assert f"{st}:{{energy:" in UI, f"TARGET mancante per {st}"
     # etichette italiane discrete per l'HUD
     assert "STATE_LABEL" in UI and "CONFIRMATION:'In attesa di autorizzazione'" in UI
 
@@ -79,17 +79,18 @@ def test_nucleo_fullscreen_senza_sidebar_dashboard_default():
 
 def test_webgl_stratificato_procedurale_bloom():
     for marker in (
-        "circuiti: piste ad angolo retto",      # circuiti + vie
-        "segmenti concentrici",                  # anelli concentrici segmentati
-        "icosaedri, ottaedro, cubo, icosfera",   # geometrie
-        "polvere volumetrica esterna",           # particelle volumetriche
-        "cuore Fresnel volumetrico",             # volume interno
-        "bloom cinematografico",                 # bloom shader + FBO
-        "ensureBloom", "bloomP", "uStrength",
-        "rotazioni indipendenti per strato",
+        "NUCLEO OLOGRAFICO",                    # non pianeta/scheda sferica
+        "filamenti 3D instanziati",              # filamenti organici
+        "anelli concentrici incompleti",         # anelli con varco proprio
+        "connessioni neurali dinamiche",         # nodi in volume + archi
+        "particelle coerenti con inerzia",       # molle smorzate
+        "assemblaggio/disassemblaggio",
+        "centro luminoso volumetrico",           # cuore Fresnel
+        "bloom selettivo", "profondità di campo simulata",
+        "rifrazione leggera", "camera delicata",
+        "WebGL2/GLSL", "drawArraysInstanced",    # instancing GPU
         "nodePos", "makeArc", "impA",            # rete + impulsi esistenti
-        "Fibonacci", "ricablaggio",
-        "profondità volumetrica", "luce cinematografica",
+        "ricablaggio lento",
     ):
         assert marker in UI, marker
     # qualità adattiva: DPR con tetto, budget pixel 4K, scala su FPS reali
@@ -109,10 +110,16 @@ def test_suoni_webaudio_originali_regolabili_muto():
     for name in ("'boot'", "'wake'", "'listen'", "'complete'", "'error'",
                  "'shutdown'", "'confirm'", "'warn'"):
         assert name in UI, name
-    # volume + muto persistenti e controlli nel menu discreto
-    assert "jarvis_sound_vol" in UI and "jarvis_sound_muted" in UI
-    assert 'id="soundVol"' in UI and 'id="soundMute"' in UI and 'id="soundBtn"' in UI
-    assert "setVolume" in UI and "toggleMute" in UI
+    # volumi separati voce/effetti/ambiente + modalità, persistenti
+    for key in ("jarvis_vol_voice", "jarvis_vol_fx", "jarvis_vol_ambient",
+                "jarvis_sound_mode", "jarvis_sound_muted"):
+        assert key in UI, key
+    for cid in ('id="volVoice"', 'id="volFx"', 'id="volAmbient"',
+                'id="soundMode"', 'id="soundBtn"'):
+        assert cid in UI, cid
+    assert "setVolume" in UI and "toggleMute" in UI and "setMode" in UI
+    for name in ("'think'", "'holo'", "'holoClose'"):
+        assert name in UI, name
     # niente autoplay prima del gesto utente
     assert "niente autoplay" in UI
 

@@ -38,6 +38,8 @@ from pathlib import Path
 from typing import Callable, Optional
 from urllib.parse import parse_qs
 
+from ..voice.italian import (normalize_for_speech_it, silence_pcm16,
+                             split_for_streaming)
 from .voice import (BargeIn, DeclaredFallbackTTS, EnergyVAD, FasterWhisperSTT,
                     PiperTTS, default_tts, split_sentences)
 
@@ -475,10 +477,15 @@ class TelephonyEngine:
         barge = BargeIn(threshold_rms=0.02, frames_needed=3)
         session.speaking = True
         try:
-            for sentence in split_sentences(text) or [text]:
-                pcm = self.synthesize_pcm(sentence)
+            # Frasi normalizzate in italiano con pausa prosodica esplicita:
+            # al telefono (8 kHz) le pause contano più che in locale.
+            chunks = split_for_streaming(normalize_for_speech_it(text)) or []
+            for chunk in chunks:
+                pcm = self.synthesize_pcm(chunk.text)
                 if not pcm:
                     continue  # TTS assente: dichiarato in status, nessuna finzione
+                if chunk.pause_after_ms:
+                    pcm = pcm + silence_pcm16(chunk.pause_after_ms, SAMPLE_RATE)
                 for i in range(0, len(pcm), FRAME_BYTES):
                     io_.conn.sendall(encode_frame(AS_AUDIO, pcm[i:i + FRAME_BYTES]))
                     if self.chunk_pace:
