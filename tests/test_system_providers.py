@@ -191,7 +191,7 @@ def test_tutte_quote_finite_errore_onesto_e_coda_suggerita(quota):
     assert out["ok"] is False
     assert out["queue_suggested"] is True
     assert out["retry_after_seconds"] is not None and out["retry_after_seconds"] <= 300
-    assert "accodare" in out["error"]
+    assert "accodarla" in out["error"]  # messaggio umano, senza gergo quota
     assert out["local_error"]
 
 

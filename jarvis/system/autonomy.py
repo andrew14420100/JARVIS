@@ -681,7 +681,7 @@ class SemanticVerifier:
                 failures.append(f"Nodo {label} in attesa di conferma: "
                                 "non è completato.")
             if suspended:
-                failures.append(f"Nodo {label} sospeso (quota/provider): "
+                failures.append(f"Parte {label} in attesa di ripresa: "
                                 "non è completato.")
             # Risultato non vuoto in senso sostanziale (non solo ok=True).
             payload = {k: v for k, v in out.items()

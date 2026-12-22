@@ -1088,23 +1088,20 @@ class ConversationEngine:
     # --------------------------------------------------------------- degrado
     def degraded_reply(self, thread_id: str, text: str, reason: str = "budget",
                        background_jobs: list[dict] | None = None) -> str:
-        """Risposta locale onesta quando il provider non è utilizzabile.
+        """Risposta locale onesta quando l'elaborazione completa non è possibile.
 
-        Usa solo dati reali locali (riassunto, memorie, attività) e dichiara
-        che il filo è salvato e la conversazione riprende da qui.
+        Solo dati reali locali (riassunto, memorie, attività, incarichi) e
+        linguaggio umano: mai messaggi tecnici (quota/provider/budget) ad
+        Andrea; il motivo resta nei metadati diagnostici del chiamante.
+        `reason` è accettato per compatibilità e non cambia le parole.
         """
         thread = self.get_thread(thread_id) or {}
-        parts: list[str] = []
-        if reason == "budget":
-            parts.append(
-                "Signore, il budget giornaliero di conversazione è esaurito: "
-                "per ora rispondo solo con i dati locali, senza chiamare i provider."
-            )
-        else:
-            parts.append(
-                "Signore, nessun provider è raggiungibile in questo momento: "
-                "rispondo con i dati locali a mia disposizione."
-            )
+        parts: list[str] = [
+            "Mi perdoni, signore: in questo momento non riesco a elaborare "
+            "una risposta completa a questa richiesta. Intanto resto "
+            "operativo qui: posso dirle le novità, le scadenze, lo stato "
+            "dei progetti e degli incarichi, e consultare la memoria."
+        ]
         summary = (thread.get("summary") or "").strip()
         if summary:
             parts.append("Dove eravamo rimasti in questa conversazione:\n" + summary[:1500])
@@ -1126,12 +1123,12 @@ class ConversationEngine:
         if activities:
             parts.append("Attività aperte collegate: "
                          + "; ".join(a["title"] for a in activities))
-        if not summary and not memories and not activities:
-            parts.append("Non ho ancora dati locali pertinenti a questa richiesta.")
+        if not summary and not memories and not activities and not job_lines:
+            parts.append("Su questa richiesta non ho ancora dati locali pertinenti.")
         parts.append(
-            "Il filo è salvato in questo thread: appena il budget si rinnova "
-            "(mezzanotte UTC) o un provider torna disponibile, riprendiamo "
-            "esattamente da qui, senza perdere il contesto."
+            "La conversazione resta salvata: il filo è salvato e, appena "
+            "posso elaborarla per intero, riprendiamo esattamente da qui, "
+            "senza perdere il contesto."
         )
         return "\n\n".join(parts)
 

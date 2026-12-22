@@ -918,6 +918,29 @@ class ProviderRouter:
                 metrics=metrics.get((p.name, model)) or {}))
         return out
 
+    def ui_snapshot(self) -> dict:
+        """Stato leggero per il polling UI: niente budget/metriche/storico.
+
+        Solo ciò che serve a derivare lo stato del nucleo (configurato,
+        abilitato, cooldown, modelli locali), con una sola lettura DB.
+        """
+        cooldowns = self.quota.active_cooldowns()
+        providers = []
+        for p in self.providers:
+            enabled, configured = p.enabled(), p.configured()
+            state = ("disabled" if not enabled else
+                     "unconfigured" if not configured else
+                     "cooldown" if p.name in cooldowns else "ready")
+            providers.append({"name": p.name, "configured": configured,
+                              "enabled": enabled, "state": state,
+                              "in_cooldown": p.name in cooldowns})
+        try:
+            local_models = self.local.available_models()
+        except Exception:
+            local_models = []
+        return {"providers": providers,
+                "local_accelerator_models": local_models}
+
     def status(self) -> dict:
         usage = {u["provider"]: u for u in self.quota.today()}
         cooldowns = self.quota.active_cooldowns()
@@ -1051,8 +1074,10 @@ class ProviderRouter:
                         "idempotency_key": idempotency_key,
                         "retry_after_seconds": max(
                             0, round(checkpoint.next_retry_at - self._clock())),
-                        "error": "Richiesta sospesa in attesa del reset quota, "
-                                 "signore: ripresa automatica già pianificata."}
+                        "error": "Mi perdoni, signore: questa richiesta è in "
+                                 "attesa e riprenderà da sola appena possibile.",
+                        "user_message": "Richiesta in attesa, signore: "
+                                        "riprenderà da sola appena possibile."}
             ctx = dict(context or {})
             ctx.setdefault("messages", messages)
             ctx.setdefault("text", text)
@@ -1158,6 +1183,9 @@ class ProviderRouter:
             self._last_provider = p.name
             result = {**out, "source": "cloud", "task": task,
                       "attempted": attempted, "attempts": attempts_detail,
+                      "failover": {"attempted": attempted,
+                                   "switched": len(attempted) > 1,
+                                   "provider": p.name},
                       "fallback_errors": errors,
                       "latency_ms": round(latency_ms, 1),
                       "checkpoint_status": "completed" if idempotency_key else None,
@@ -1217,10 +1245,16 @@ class ProviderRouter:
                   "checkpoint_status": "suspended" if idempotency_key else None,
                   "idempotency_key": idempotency_key,
                   "retry_after_seconds": retry_in,
-                  "error": ("Quote gratuite esaurite o in cooldown su tutti i provider e "
-                            "nessun modello locale disponibile, signore. Posso accodare il "
-                            "compito e riprovare al reset delle quote, oppure attivi un altro "
-                            "provider gratuito / scarichi un modello dalla sezione Modelli."),
+                  "error": ("Mi perdoni, signore: in questo momento non riesco a "
+                            "elaborare la richiesta per intero. Posso accodarla e "
+                            "riprovare da solo appena possibile; intanto resto "
+                            "operativo in locale per novità, scadenze e progetti."),
+                  "user_message": ("In questo momento non riesco a elaborarla per "
+                                   "intero, signore: la accodo e riprovo da solo "
+                                   "appena possibile."),
+                  "failover": {"attempted": attempted,
+                               "exhausted": True,
+                               "retry_after_seconds": retry_in},
                   "local_error": local.get("error")}
         if checkpoint is not None:
             checkpoint.status = "suspended"

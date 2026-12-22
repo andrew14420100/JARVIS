@@ -34,6 +34,10 @@ class EdgeIn(BaseModel): src: str; dst: str; relation: str; weight: float = 1.0
 
 @router.get("/status")
 def status(): return core.status()
+@router.get("/ui-state")
+def ui_state():
+    """Stato UI principale + stati attivi + catalogo 20 stati (eventi reali)."""
+    return core.ui_state()
 @router.get("/monitor")
 def monitor(): return system_snapshot()
 @router.get("/discovery")

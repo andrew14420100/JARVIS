@@ -1,6 +1,6 @@
 """JARVIS Core: coordinamento di tutti i sottosistemi, personalità Lei/signore."""
 from __future__ import annotations
-import os, re, time
+import os, re, threading, time
 from pathlib import Path
 from typing import Any, Iterator
 from .actions import ActionEngine
@@ -9,7 +9,9 @@ from .cloud import ProviderRouter, QuotaTracker
 from .conversation import (ConversationEngine, analyze_turn,
                            describe_background_jobs, estimate_tokens,
                            human_event_text)
+from .local_replies import build_local_reply, classify_local_intent
 from .notifications import Notifications
+from .ui_states import UI_STATE_CATALOG, derive_ui_state
 from .ops import BackupManager, OpsMonitor
 from .telephony import TelephonyEngine
 from .queue import CloudWorker, TaskQueue
@@ -101,6 +103,7 @@ class JarvisCore:
                 self.telephony.start_caller_registry(); self.telephony.start_audiosocket()
             except Exception: pass
         self.state = "idle"; self.mic_enabled = True; self.started_at = time.time()
+        self._active_chats = 0; self._chat_lock = threading.Lock()
         self.events.publish("core.started", {"version": VERSION}, "core")
     def _llm_available(self) -> bool:
         """True solo se un provider è configurato+abilitato o c'è un modello locale."""
@@ -165,8 +168,114 @@ class JarvisCore:
                     agent: str | None = None) -> str:
         """Evento tecnico -> frase umana (delega a conversation.human_event_text)."""
         return human_event_text(event_type, payload, agent=agent)
+
+    # conversazione non bloccante: contatore chat attive condiviso
+    def _chat_started(self) -> int:
+        with self._chat_lock:
+            self._active_chats += 1
+            return self._active_chats
+    def _chat_finished(self) -> int:
+        with self._chat_lock:
+            self._active_chats = max(0, self._active_chats - 1)
+            remaining = self._active_chats
+        # Non dichiarare idle mentre un'altra conversazione è in corso.
+        self.set_state("thinking" if remaining else "idle")
+        return remaining
+    @property
+    def active_chats(self) -> int:
+        with self._chat_lock:
+            return self._active_chats
+    # risposte locali semplici (saluto/novità/scadenze/progetti)
+    def _local_snapshot(self, intent: str) -> dict:
+        """Dati reali locali per le risposte semplici; errori -> vuoto onesto."""
+        snap: dict[str, Any] = {"now": time.time()}
+        if intent in ("news", "deadlines", "projects", "how_are_you"):
+            try:
+                snap["jobs_human"] = self.background_jobs_human()
+            except Exception:
+                snap["jobs_human"] = []
+        if intent in ("news", "deadlines"):
+            try:
+                snap["tasks"] = self.sections.tasks_overview()
+            except Exception:
+                snap["tasks"] = {}
+        if intent in ("news", "projects"):
+            try:
+                snap["projects"] = self.sections.projects_overview()
+            except Exception:
+                snap["projects"] = []
+            if not snap["projects"]:
+                try:
+                    snap["known_projects"] = [
+                        p["label"] for p in
+                        self.memory.profile_context()["projects"]]
+                except Exception:
+                    snap["known_projects"] = []
+        if intent == "news":
+            try:
+                snap["notices"] = self.proactive.list_notices(limit=20)
+            except Exception:
+                snap["notices"] = []
+            try:
+                briefings = self.proactive.list_briefings(limit=1)
+                if briefings:
+                    snap["briefing_text"] = briefings[0].get("text", "")
+                    snap["briefing_at"] = briefings[0].get("created_at")
+            except Exception:
+                pass
+        return snap
+    def local_reply(self, text: str, *, seed: int = 0) -> dict | None:
+        """Risposta locale semplice o None se la richiesta va al modello.
+
+        Mai provider, mai messaggi tecnici: funziona anche a provider giù
+        e mentre altri incarichi/chat sono in corso (nessun lock tenuto).
+        """
+        intent = classify_local_intent(text)
+        if not intent:
+            return None
+        reply, meta = build_local_reply(intent, self._local_snapshot(intent),
+                                        seed=seed)
+        self.events.publish("chat.local_reply", {"intent": intent}, "core")
+        return {"content": reply, "intent": intent, "meta": meta,
+                "source": "locale"}
+    # stato UI derivato da eventi/dati reali (20 stati, vedi ui_states.py)
+    def ui_state(self, providers_status: dict | None = None) -> dict:
+        try:
+            cloud = providers_status or self.providers.ui_snapshot()
+            providers = cloud.get("providers", [])
+            # status() include già i modelli locali: niente seconda scansione.
+            local_models = bool(cloud.get("local_accelerator_models"))
+        except Exception:
+            providers, local_models = [], False
+        try:
+            notices = self.proactive.list_notices(limit=20)
+        except Exception:
+            notices = []
+        try:
+            budget_exhausted = bool(
+                self.conversation.budget_status().get("exhausted"))
+        except Exception:
+            budget_exhausted = False
+        # Registro chiamanti Asterisk: non vuoto = chiamata in corso.
+        telephony_active = bool(
+            getattr(self.telephony, "_caller_registry", None))
+        out = derive_ui_state({
+            "core_state": self.state, "active_chats": self.active_chats,
+            "background_jobs": self.background_jobs(limit=10),
+            "events": self.events.history(limit=50),
+            "notices": notices, "providers": providers,
+            "local_models": local_models,
+            "budget_exhausted": budget_exhausted,
+            "telephony_active": telephony_active,
+            "do_not_disturb": bool(getattr(self.proactive, "dnd", False)),
+            "booting": (time.time() - self.started_at) < 15
+                       and not self.active_chats,
+            "shutting_down": bool(getattr(self, "_shutting_down", False))})
+        out["catalog"] = UI_STATE_CATALOG
+        return out
     # stato
     def status(self) -> dict[str, Any]:
+        cloud = self.providers.status()
         return {"version": VERSION, "state": self.state, "mic_enabled": self.mic_enabled,
                 "uptime_seconds": round(time.time()-self.started_at),
                 "automations_enabled": self.security.automations_enabled,
@@ -181,10 +290,11 @@ class JarvisCore:
                 "voice": voice_capabilities(), "vision": self.vision.status(),
                 "windows": {"autostart": win.autostart_status(), "tray": win.tray_status()},
                 "integrations": self.integrations.status(),
-                "cloud": self.providers.status(), "notifications": self.notifications.status(),
+                "cloud": cloud, "notifications": self.notifications.status(),
                 "devices": self.auth.devices(), "queue": self.queue.list(10),
                 "conversation": self.conversation.status(),
-                "ops": self.ops.status(self.providers.status().get("warnings", [])),
+                "ops": self.ops.status(cloud.get("warnings", [])),
+                "ui_state": self.ui_state(cloud),
                 "telephony": self.telephony.status()}
     def set_state(self, state: str) -> str:
         self.state = state; self.events.publish("core.state", {"state": state}, "core"); return state
@@ -221,8 +331,20 @@ class JarvisCore:
         tid, project = thread["id"], project or thread.get("project")
         imported = conv.seed_history(tid, history)
         conv.add_message(tid, "user", text)
-        self.set_state("thinking")
+        self._chat_started(); self.set_state("thinking")
         try:
+            # Saluto/novità/scadenze/progetti: locale, immediato, anche a
+            # provider giù o mentre altre chat/incarichi sono in corso.
+            local = self.local_reply(
+                text, seed=max(0, (len(conv.messages(tid)) - 1) // 2))
+            if local:
+                return self._finish_turn(tid, text, local["content"],
+                    {"source": "locale", "local_intent": local["intent"],
+                     "local_meta": local["meta"], "injection_scan": scan,
+                     "background_jobs_human":
+                         self.background_jobs_human()
+                         if local["intent"] in ("news", "how_are_you") else []},
+                    provider="locale")
             low = text.lower()
             # Comandi di sistema con dati reali, senza modello (come prima).
             if re.search(r"(come sta il computer|stato del (computer|pc|sistema)|cpu|ram|memoria del pc)", low):
@@ -236,6 +358,8 @@ class JarvisCore:
             if low.startswith(("correzione:", "impara che", "impara:")):
                 correction = re.sub(r"(?i)^(correzione:|impara che|impara:)\s*", "", text)
                 learning = self.agents.learnings.capture_correction(correction)
+                self.events.publish("learning.captured",
+                                    {"id": learning.get("id")}, "core")
                 return self._finish_turn(tid, text,
                     "Correzione registrata, signore: è proposta nell'Auto Learning "
                     "e diventerà regola operativa appena la approva. "
@@ -274,6 +398,8 @@ class JarvisCore:
                 prior = " ".join(m["content"] for m in conv.messages(tid)[-5:-1])
                 recall = self.memory.recall_with_provenance(
                     f"{text} {prior}"[:600], limit=3)
+                self.events.publish("memory.recall",
+                                    {"found": bool(recall.get("found"))}, "core")
                 strong = [h for h in recall["memories"] if h.get("score", 0) >= 0.12]
                 if strong:
                     reply = "Certo, glielo dico subito: " + "; ".join(
@@ -334,6 +460,14 @@ class JarvisCore:
                                                  background_jobs=jobs)
             stats["history_imported"] = imported
             out = self.providers.chat(messages, text, task)
+            if out.get("ok") and (out.get("fallback_errors")
+                                  or len(out.get("attempted") or []) > 1):
+                self.events.publish("provider.failover",
+                                    {"provider": out.get("provider"),
+                                     "attempted": out.get("attempted")}, "core")
+            elif not out.get("ok"):
+                self.events.publish("provider.degraded",
+                                    {"attempted": out.get("attempted")}, "core")
             conv.record_usage(stats["tokens_est"] + estimate_tokens(out.get("content", "")))
             if out.get("ok"):
                 reply = out.get("content", "")
@@ -358,7 +492,7 @@ class JarvisCore:
                  "injection_scan": scan},
                 provider="locale-degradato")
         finally:
-            self.set_state("idle")
+            self._chat_finished()
 
     def chat_stream(self, text: str, history: list[dict] | None = None,
                     thread_id: str | None = None,
@@ -375,6 +509,26 @@ class JarvisCore:
         imported = conv.seed_history(tid, history)
         if text:
             conv.add_message(tid, "user", text)
+        local = self.local_reply(text, seed=max(0, (len(conv.messages(tid)) - 1) // 2)) if text else None
+        if local:
+            self._chat_started(); self.set_state("thinking")
+            try:
+                yield {"type": "thread", "thread_id": tid, "source": "locale",
+                       "local_intent": local["intent"],
+                       "context_stats": {"messages_used": 0,
+                                         "summary_used": False,
+                                         "memories_used": 0, "tokens_est": 0,
+                                         "history_imported": imported},
+                       "budget": conv.budget_status()}
+                conv.add_message(tid, "assistant", local["content"],
+                                 provider="locale")
+                yield {"type": "delta", "content": local["content"],
+                       "thread_id": tid, "source": "locale",
+                       "local_intent": local["intent"]}
+                yield {"type": "done", "thread_id": tid, "source": "locale"}
+            finally:
+                self._chat_finished()
+            return
         conv.maybe_summarize(tid)
         # Il router locale aggiunge già PERSONA: qui solo guida di stile
         # ciclo 4 (persona vuota -> solo STYLE_GUIDE), senza duplicarla.
@@ -388,7 +542,8 @@ class JarvisCore:
         if not text:
             yield {"type": "error", "error": "Messaggio vuoto, signore.", "thread_id": tid}
             return
-        self.set_state("thinking"); collected: list[str] = []; saw_error = None
+        self._chat_started(); self.set_state("thinking")
+        collected: list[str] = []; saw_error = None
         try:
             for chunk in self.router.chat_stream(messages, text_for_route=text):
                 if chunk.get("type") == "delta":
@@ -412,4 +567,4 @@ class JarvisCore:
                        "provider_error": saw_error}
                 yield {"type": "done", "thread_id": tid, "source": "locale-degradato"}
         finally:
-            self.set_state("idle")
+            self._chat_finished()

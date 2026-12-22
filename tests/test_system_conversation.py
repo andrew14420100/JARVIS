@@ -79,7 +79,8 @@ def test_ricorda_e_saluto_fast_restano_compatibili(tmp_path):
     assert out["source"] == "memory" and out["thread_id"]
     assert fake.calls == []  # nessun provider per il comando ricorda
     out2 = core.chat("Ciao Jarvis", thread_id=out["thread_id"])
-    assert fake.calls[0]["task"] == "fast"  # modello piccolo per i saluti
+    # Saluto semplice: risposta locale immediata, nessun modello chiamato.
+    assert out2["source"] == "locale" and fake.calls == []
 
 
 # ---------------------------------------------------- contesto entro budget

@@ -667,9 +667,10 @@ class Orchestrator:
                          "planner_attempts": out.get("attempts", 1)})
             if out.get("suspended"):
                 return (None, "llm",
-                        "Quote/provider non disponibili, signore: sospendo "
-                        "l'incarico con checkpoint e lo riprendo in automatico "
-                        "quando la quota torna. Non è completato né fallito.",
+                        "In questo momento non riesco a elaborare l'incarico "
+                        "per intero, signore: lo sospendo salvando il punto "
+                        "esatto e lo riprendo in automatico appena possibile. "
+                        "Non è completato né fallito.",
                         {"suspended": True, "queue_suggested": True,
                          "retry_after_seconds": out.get("retry_after_seconds"),
                          "planner_errors": out.get("errors") or [],
@@ -731,8 +732,8 @@ class Orchestrator:
                     "awaiting_confirmation": False,
                     "retry_after_seconds": round(run["next_retry_at"] - self._now()),
                     "run": self.get_run(run_id),
-                    "note": "Sospeso in attesa del reset quota: ripresa "
-                            "automatica pianificata, signore."}
+                    "note": "Incarico in attesa, signore: ripresa "
+                            "automatica già pianificata."}
         if run["run_at"] > self._now():
             return {"ok": True, "run": self.get_run(run_id), "scheduled": True,
                     "completed": False, "awaiting_confirmation": False,
@@ -954,9 +955,9 @@ class Orchestrator:
                             result=json.dumps(
                                 {"ok": False, "suspended": True,
                                  "retry_after_seconds": retry_in,
-                                 "note": "Sospeso per quota/provider, signore: "
-                                         "ripresa automatica al reset, nodi "
-                                         "completati in checkpoint."},
+                                 "note": "Incarico in attesa, signore: "
+                                         "ripresa automatica appena possibile, "
+                                         "parti completate salvate."},
                                 ensure_ascii=False))
                         self._emit(run_id, "run.suspended", agent=step["agent"],
                                    node_id=step["node_id"],

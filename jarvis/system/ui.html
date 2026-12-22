@@ -1,6 +1,7 @@
 <!doctype html><html lang="it"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <title>JARVIS — Personal Intelligence System</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 viewBox=%270 0 32 32%27%3E%3Ccircle cx=%2716%27 cy=%2716%27 r=%2711%27 fill=%27none%27 stroke=%27%23e8b34b%27 stroke-width=%272%27/%3E%3Ccircle cx=%2716%27 cy=%2716%27 r=%273.5%27 fill=%27%23f6d488%27/%3E%3C/svg%3E">
 <link rel="manifest" href="/api/system/manifest.webmanifest">
 <style>
 /* JARVIS ciclo 3 — identità originale: nero profondo + oro volumetrico.
@@ -326,20 +327,200 @@ max-height:62vh;overflow-y:auto;box-shadow:0 24px 70px rgba(0,0,0,.7)}
 }
 @media(prefers-reduced-motion:reduce){
  *{animation:none!important;transition:none!important}}
+
+/* =====================================================================
+   UI CINEMATOGRAFICA — nucleo fullscreen, nero assoluto, oro/ambra.
+   Nessuna sidebar/dashboard di default: funzioni esistenti on-demand
+   dal menu discreto; testo minimo, olografico, mai sopra il nucleo
+   in modo invadente. Il canvas occupa l'intero viewport.          */
+html,body{background:#000}
+#app{position:fixed;inset:0;display:block;background:#000}
+main{position:absolute;inset:0;background:#000}
+#work{position:absolute;inset:0;display:block}
+#stage{position:absolute;inset:0;overflow:hidden;padding:0;scrollbar-width:thin}
+body.section-open #stage{overflow-y:auto;background:rgba(0,0,0,.55);
+ backdrop-filter:blur(3px);padding:84px 18px 150px;z-index:5}
+#homeView{position:absolute;inset:0}
+body.section-open #homeView{position:fixed;inset:0;z-index:-1}
+#coreBox{position:relative;width:100%;height:100%;max-width:none;min-height:0;
+ margin:0;border:0;border-radius:0;background:#000;overflow:hidden}
+#coreBox.compact{height:100%;min-height:0}
+#gl{position:absolute;inset:0;width:100%;height:100%;display:block}
+/* HUD discreto: marchio + stato, in alto a sinistra */
+#hudBrand{position:fixed;top:calc(16px + env(safe-area-inset-top));left:22px;z-index:20;
+ pointer-events:none;font-size:15px;letter-spacing:.52em;font-weight:200;color:#fff;
+ text-shadow:0 0 18px rgba(232,179,75,.45)}
+#hudBrand b{color:var(--gold);font-weight:600}
+#hudState{display:block;margin-top:5px;font-size:9.5px;letter-spacing:.34em;
+ color:var(--gold2);text-transform:uppercase;opacity:.85}
+#hudState::before{content:"";display:inline-block;width:6px;height:6px;border-radius:50%;
+ background:var(--gold);box-shadow:0 0 10px var(--gold);margin-right:8px;vertical-align:1px}
+body[data-state="ERROR"] #hudState,body[data-state="OFFLINE"] #hudState{color:#ffb3a8}
+body[data-state="ERROR"] #hudState::before,body[data-state="OFFLINE"] #hudState::before{
+ background:var(--err);box-shadow:0 0 10px var(--err)}
+/* barra superiore: solo controlli discreti, funzioni on-demand */
+#top{position:fixed;top:0;left:0;right:0;z-index:21;display:flex;align-items:flex-start;
+ gap:8px;padding:calc(14px + env(safe-area-inset-top)) 18px 0;pointer-events:none}
+#top>*{pointer-events:auto}
+#burger{margin-left:auto;background:rgba(10,8,4,.42);border:1px solid rgba(232,179,75,.28);
+ color:var(--gold2);border-radius:50%;width:42px;height:42px;cursor:pointer;font-size:16px;
+ backdrop-filter:blur(10px);transition:.25s}
+#burger:hover,#burger:focus-visible{border-color:rgba(232,179,75,.75);color:#fff;
+ box-shadow:0 0 22px rgba(232,179,75,.25)}
+.topBtn{background:rgba(10,8,4,.42);border:1px solid rgba(232,179,75,.28);color:var(--gold2);
+ border-radius:50%;width:42px;height:42px;padding:0;cursor:pointer;font-size:15px;
+ backdrop-filter:blur(10px);transition:.25s;flex:0 0 auto}
+.topBtn:hover{border-color:rgba(232,179,75,.75);color:#fff;box-shadow:0 0 22px rgba(232,179,75,.25)}
+#tabs,#newTabBtn,#historyBtn,#railToggle,#counters{display:none!important}
+/* menu funzioni: cassetto olografico, chiuso di default (niente sidebar) */
+#side{position:fixed;top:0;right:0;bottom:0;left:auto;z-index:60;width:min(322px,92vw);
+ display:flex;flex-direction:column;padding:22px 16px calc(14px + env(safe-area-inset-bottom));
+ background:linear-gradient(200deg,rgba(20,15,7,.88),rgba(4,3,1,.94));
+ border-left:1px solid rgba(232,179,75,.32);backdrop-filter:blur(22px) saturate(1.2);
+ transform:translateX(106%);transition:transform .42s cubic-bezier(.22,.9,.24,1);
+ box-shadow:-40px 0 110px rgba(0,0,0,.8)}
+body.menu-open #side{transform:translateX(0)}
+#scrim{display:block;position:fixed;inset:0;background:rgba(0,0,0,.45);z-index:55;
+ opacity:0;pointer-events:none;transition:opacity .35s}
+body.menu-open #scrim{opacity:1;pointer-events:auto}
+#menuActions{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin:12px 0 4px}
+#menuActions button{background:rgba(232,179,75,.08);border:1px solid rgba(232,179,75,.3);
+ color:#f0e6cf;border-radius:11px;padding:10px 8px;cursor:pointer;font-size:12.5px}
+#menuActions button:hover{border-color:rgba(232,179,75,.7);color:#fff}
+#soundCtl{display:flex;align-items:center;gap:10px;margin:12px 2px 2px;font-size:12px;color:var(--mut)}
+#soundCtl input[type=range]{flex:1;accent-color:var(--gold);height:4px;cursor:pointer}
+#soundMute{background:none;border:1px solid rgba(232,179,75,.35);color:var(--gold2);
+ border-radius:9px;padding:6px 10px;cursor:pointer;font-size:12px;white-space:nowrap}
+/* pannello incarichi: cassetto on-demand, mai dashboard di default */
+#rail{position:fixed;top:0;right:0;bottom:0;z-index:58;width:min(var(--railW,400px),94vw);
+ border-left:1px solid rgba(232,179,75,.3);background:rgba(6,4,2,.9);
+ backdrop-filter:blur(20px);display:flex;flex-direction:column;min-height:0;
+ transform:translateX(106%);transition:transform .42s cubic-bezier(.22,.9,.24,1);
+ box-shadow:-40px 0 110px rgba(0,0,0,.8)}
+#rail.open{transform:translateX(0)}
+#rail.collapsed{transform:translateX(106%)}
+#railScrim{display:block;position:fixed;inset:0;background:rgba(0,0,0,.45);z-index:57;
+ opacity:0;pointer-events:none;transition:opacity .35s}
+#railScrim.on{opacity:1;pointer-events:auto}
+/* saluto e sottotitolo: testo discreto, svanisce con la conversazione */
+#greet{position:fixed;left:50%;transform:translateX(-50%);z-index:10;width:min(92vw,900px);
+ bottom:calc(138px + env(safe-area-inset-bottom));margin:0;text-align:center;
+ font-size:clamp(21px,3vw,34px);font-weight:200;letter-spacing:.14em;color:#fff;
+ text-shadow:0 2px 30px #000,0 0 44px rgba(232,179,75,.3);pointer-events:none;
+ transition:opacity .6s ease}
+#sub{position:fixed;left:50%;transform:translateX(-50%);z-index:10;width:min(92vw,760px);
+ bottom:calc(106px + env(safe-area-inset-bottom));margin:0;text-align:center;
+ font-size:12.5px;letter-spacing:.08em;color:#cdbd94;text-shadow:0 1px 14px #000;
+ pointer-events:none;transition:opacity .6s ease}
+body.has-msgs #greet,body.has-msgs #sub,body.section-open #greet,body.section-open #sub{
+ opacity:0}
+#coreCaption{position:fixed;left:22px;bottom:calc(20px + env(safe-area-inset-bottom));z-index:10;
+ max-width:min(42vw,560px);margin:0;padding:0;display:flex;gap:12px;align-items:baseline;
+ font-size:11px;letter-spacing:.06em;color:rgba(205,189,148,.78);text-shadow:0 1px 10px #000;
+ pointer-events:none}
+#coreCaption .st{color:var(--gold2);letter-spacing:.3em;font-size:9.5px}
+body.section-open #coreCaption{opacity:0}
+/* conversazione: velo olografico in basso a sinistra, solo se c'è */
+#chat{position:fixed;left:20px;bottom:calc(104px + env(safe-area-inset-bottom));z-index:12;
+ width:min(540px,calc(100vw - 40px));max-height:44dvh;overflow-y:auto;margin:0;
+ display:none;flex-direction:column;gap:8px;padding-right:4px;scrollbar-width:thin;
+ mask-image:linear-gradient(180deg,transparent,#000 34px)}
+body.has-msgs #chat{display:flex}
+body.section-open #chat{display:none}
+.msg{max-width:94%;padding:11px 15px;border-radius:15px;font-size:14px;line-height:1.55;
+ background:rgba(12,9,4,.72);border:1px solid rgba(232,179,75,.22);backdrop-filter:blur(14px)}
+.msg.me{align-self:flex-end;background:rgba(46,32,12,.78);border-color:rgba(232,179,75,.42)}
+/* composer minimale + microfono protagonista */
+#transcript{position:fixed;left:50%;transform:translateX(-50%);z-index:13;
+ bottom:calc(88px + env(safe-area-inset-bottom));width:min(92vw,820px);padding:0;
+ font-size:13px;color:var(--gold2);text-shadow:0 1px 12px #000;pointer-events:none}
+#composer{position:fixed;left:50%;transform:translateX(-50%);z-index:14;
+ bottom:calc(18px + env(safe-area-inset-bottom));width:min(700px,94vw);padding:0;
+ display:block}
+#composerBox{width:100%;background:rgba(8,6,3,.66);border:1px solid rgba(232,179,75,.34);
+ border-radius:999px;padding:6px 8px;backdrop-filter:blur(18px) saturate(1.15);
+ box-shadow:0 18px 60px rgba(0,0,0,.75),0 0 34px rgba(232,179,75,.08)}
+#composerBox:focus-within{border-color:rgba(232,179,75,.8);
+ box-shadow:0 18px 60px rgba(0,0,0,.75),0 0 44px rgba(232,179,75,.2)}
+#chatText{font-size:15px;padding:9px 12px}
+#chatText::placeholder{color:rgba(205,189,148,.55);letter-spacing:.04em}
+.cbtn{border-radius:50%;width:42px;height:42px;background:rgba(232,179,75,.07);
+ border:1px solid rgba(232,179,75,.3)}
+#micBtn{width:48px;height:48px;font-size:19px;border-color:rgba(232,179,75,.65);
+ background:radial-gradient(circle at 50% 38%,rgba(246,212,136,.34),rgba(232,179,75,.1) 68%);
+ box-shadow:0 0 26px rgba(232,179,75,.3)}
+#micBtn.live{background:radial-gradient(circle at 50% 38%,rgba(255,150,120,.75),rgba(220,60,60,.4) 70%)}
+#modelChip{display:none}
+#composerBox:focus-within #modelChip{display:flex}
+#attachChip{border-radius:999px;margin:2px 6px 6px}
+/* sezioni on-demand: pannello olografico sopra il nucleo vivo */
+#content{position:relative;z-index:6}
+.panel{max-width:1180px;margin:0 auto;background:rgba(7,5,2,.8);
+ border:1px solid rgba(232,179,75,.26);border-radius:20px;padding:22px;
+ backdrop-filter:blur(18px);box-shadow:0 30px 90px rgba(0,0,0,.7)}
+.card{background:rgba(20,15,7,.72)}
+/* velo di avvio cinematografico (BOOT) */
+#bootVeil{position:fixed;inset:0;z-index:90;background:#000;display:flex;
+ flex-direction:column;align-items:center;justify-content:center;gap:18px;
+ transition:opacity 1.1s ease;pointer-events:none}
+#bootVeil.gone{opacity:0}
+#bootVeil .ring{width:118px;height:118px;border-radius:50%;
+ border:1px solid rgba(232,179,75,.18);border-top-color:var(--gold);
+ border-right-color:rgba(246,212,136,.7);animation:bootSpin 1.5s linear infinite;
+ box-shadow:0 0 60px rgba(232,179,75,.18) inset,0 0 44px rgba(232,179,75,.14)}
+#bootVeil .word{font-size:17px;letter-spacing:.62em;font-weight:200;color:#fff;padding-left:.62em}
+#bootVeil .word b{color:var(--gold);font-weight:600}
+#bootVeil .phase{font-size:9.5px;letter-spacing:.4em;color:var(--mut);text-transform:uppercase}
+@keyframes bootSpin{to{transform:rotate(360deg)}}
+@media(min-width:2200px){#hudBrand{font-size:21px;top:26px;left:34px}
+ #hudState{font-size:12px}#burger,.topBtn{width:56px;height:56px;font-size:19px}
+ #composer{width:min(980px,94vw)}#chatText{font-size:19px}.cbtn{width:54px;height:54px}
+ #micBtn{width:62px;height:62px;font-size:24px}#greet{font-size:46px;bottom:190px}
+ #sub{font-size:16px;bottom:148px}#transcript{bottom:122px;font-size:16px}
+ #chat{width:720px}.msg{font-size:17px}#coreCaption{font-size:14px;left:34px;bottom:28px}
+ #side{width:400px}.panel{max-width:1600px}
+ #rail{width:min(var(--railW,520px),94vw)}}
+@media(max-width:760px){#hudBrand{left:16px;font-size:13px}
+ #top{padding-right:12px}#burger,.topBtn{width:40px;height:40px}
+ #greet{bottom:calc(132px + env(safe-area-inset-bottom));font-size:21px}
+ #sub{display:none}#coreCaption{display:none}
+ #chat{left:12px;width:calc(100vw - 24px);max-height:40dvh;
+  bottom:calc(98px + env(safe-area-inset-bottom))}
+ #composer{width:calc(100vw - 16px);bottom:calc(12px + env(safe-area-inset-bottom))}
+ #attachBtn{display:none}.chip{display:none}
+ #composerBox:focus-within #modelChip{display:none}
+ #micBtn{width:46px;height:46px}
+ body.section-open #stage{padding:74px 10px 140px}.panel{padding:15px}}
+@media(prefers-reduced-motion:reduce){#bootVeil .ring{animation:none}
+ #side,#rail{transition:none}}
 </style></head><body>
+<div id="bootVeil" aria-hidden="true"><div class="ring"></div><div class="word">JAR<b>VIS</b></div><div class="phase" id="bootPhase">Avvio dei sistemi</div></div>
 <div id="app">
  <aside id="side">
   <div class="logo">JAR<b>VIS</b></div>
-  <div id="stateLine"><span class="dot"></span><span id="stateText">IDLE · H24</span></div>
+  <div id="stateLine"><span class="dot"></span><span id="stateText">BOOT · H24</span></div>
   <button id="searchBtn" title="Ricerca globale"><span>Cerca o chiedi…</span><kbd>⌘K</kbd></button>
   <nav id="nav"></nav>
+  <div id="menuActions">
+   <button id="menuRail" type="button">Incarichi</button>
+   <button id="menuHistory" type="button">Storico chat</button>
+   <button id="menuNewTab" type="button">Nuova chat</button>
+   <button id="menuFullscreen" type="button">Schermo intero</button>
+  </div>
+  <div id="soundCtl"><span>Suoni</span>
+   <input type="range" id="soundVol" min="0" max="100" step="1"
+    aria-label="Volume dei suoni di interfaccia">
+   <button id="soundMute" type="button" aria-pressed="false">Muto</button></div>
   <div id="sideFoot"><span id="cloudState">Cloud · verifica…</span>
    <button id="tokenBtn" title="Token di accesso salvato su questo dispositivo">Token</button></div>
  </aside>
  <div id="scrim"></div>
  <main>
   <div id="top">
-   <button id="burger" aria-label="Menu sezioni">☰</button>
+   <div id="hudBrand">JAR<b>VIS</b><span id="hudState">Avvio</span></div>
+   <button id="burger" aria-label="Menu funzioni" title="Funzioni">☰</button>
+   <button class="topBtn" id="fsBtn" aria-label="Schermo intero" title="Schermo intero (F)">⛶</button>
+   <button class="topBtn" id="soundBtn" aria-label="Suoni di interfaccia" title="Suoni: attiva o silenzia">♪</button>
    <div id="tabs" role="tablist"></div>
    <button class="topBtn" id="newTabBtn" title="Nuova chat parallela">＋</button>
    <button class="topBtn" id="historyBtn">Storico</button>
@@ -351,8 +532,8 @@ max-height:62vh;overflow-y:auto;box-shadow:0 24px 70px rgba(0,0,0,.7)}
    <div id="stage">
     <div id="homeView">
      <div id="coreBox"><canvas id="gl" aria-label="Nucleo neurale JARVIS"></canvas></div>
-     <div id="coreCaption"><span class="ev" id="coreEvent">Nucleo in attesa degli eventi del sistema…</span>
-      <span class="st" id="coreState">IDLE</span></div>
+     <div id="coreCaption"><span class="ev" id="coreEvent">Avvio dei sistemi in corso…</span>
+      <span class="st" id="coreState">BOOT</span></div>
      <div id="greet">Buonasera, signore.</div>
      <div id="sub">Sistemi online. In attesa delle Sue istruzioni.</div>
      <div id="chat"></div>
@@ -374,7 +555,7 @@ max-height:62vh;overflow-y:auto;box-shadow:0 24px 70px rgba(0,0,0,.7)}
    <form id="chatForm">
     <button type="button" class="cbtn" id="attachBtn" title="Allega file">📎</button>
     <input type="file" id="fileInput" hidden>
-    <input id="chatText" placeholder="Chieda a JARVIS, signore…" autocomplete="off">
+    <input id="chatText" placeholder="Chieda a JARVIS…" autocomplete="off">
     <label class="chip" id="modelChip" title="Modello (automatico = Neural Router)">
      <span class="chipLabel">Modello</span>
      <select id="modelSelect"><option value="">Automatico</option></select></label>
@@ -400,18 +581,123 @@ max-height:62vh;overflow-y:auto;box-shadow:0 24px 70px rgba(0,0,0,.7)}
 <script>
 const $=id=>document.getElementById(id);
 const esc=s=>String(s??'').replace(/[&<>\"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
-let state='IDLE',section='jarvis',speakOn=true,audioLevel=0,sectionsCache=[];
+let state='BOOT',section='jarvis',speakOn=true,audioLevel=0,sectionsCache=[];
 let corePulse=0,coreFlash=[1,.72,.28]; /* impulso da eventi reali del sistema */
-const STATES={IDLE:[1,.72,.3],LISTENING:[1,.85,.45],THINKING:[1,.62,.22],
- SPEAKING:[1,.78,.38],EXECUTING:[1,.55,.16],LEARNING:[.95,.8,.5],ERROR:[1,.3,.22]};
-function setState(s){state=s;$('stateText').textContent=s+' · H24';
- $('coreState').textContent=s;
- $('stateLine').className=s==='ERROR'?'err':(s==='IDLE'?'':'busy')}
+let audioBands={bass:0,mid:0,treble:0}; /* bande reali dall'AnalyserNode */
+/* ===== 20 stati di specifica del nucleo, da BOOT a SHUTDOWN, guidati da
+   eventi reali (stesso catalogo del backend ui_states.py): avvio, attesa,
+   wake word, ascolto, comprensione, pensiero, ricerca, pianificazione,
+   esecuzione, multitasking, parola, interruzione, conferma, successo,
+   avviso, errore, riconnessione, offline, riposo, spegnimento.
+   Nessuno stato decorativo a tempo. ===== */
+const CORE_STATES=['BOOT','IDLE','WAKE','LISTENING','UNDERSTANDING','THINKING',
+ 'RESEARCHING','PLANNING','EXECUTING','MULTITASKING','SPEAKING','INTERRUPTED',
+ 'CONFIRMATION','SUCCESS','WARNING','ERROR','RECONNECTING','OFFLINE','SLEEP',
+ 'SHUTDOWN'];
+const STATE_LABEL={BOOT:'Avvio',IDLE:'In attesa',WAKE:'Richiamato',
+ LISTENING:'In ascolto',UNDERSTANDING:'Comprensione',THINKING:'Elaborazione',
+ RESEARCHING:'Ricerca',PLANNING:'Pianificazione',EXECUTING:'Esecuzione',
+ MULTITASKING:'Multitasking',SPEAKING:'In parola',INTERRUPTED:'Interrotto',
+ CONFIRMATION:'In attesa di autorizzazione',SUCCESS:'Completato',
+ WARNING:'Attenzione',ERROR:'Errore',RECONNECTING:'Riconnessione',
+ OFFLINE:'Non collegato',SLEEP:'Riposo',SHUTDOWN:'Spegnimento'};
+/* colore oro/ambra adattivo per stato (rosso solo errore/offline) */
+const STATES={BOOT:[1,.66,.24],IDLE:[1,.72,.3],WAKE:[1,.92,.55],
+ LISTENING:[1,.85,.45],UNDERSTANDING:[1,.8,.4],THINKING:[1,.62,.22],
+ RESEARCHING:[1,.58,.18],PLANNING:[1,.64,.26],EXECUTING:[1,.55,.16],
+ MULTITASKING:[1,.52,.14],SPEAKING:[1,.78,.38],INTERRUPTED:[1,.7,.3],
+ CONFIRMATION:[1,.76,.34],SUCCESS:[.72,.95,.55],WARNING:[1,.62,.2],
+ ERROR:[1,.3,.22],RECONNECTING:[.95,.6,.2],OFFLINE:[.55,.38,.2],
+ SLEEP:[.6,.5,.3],SHUTDOWN:[.4,.26,.12]};
+let stateHoldUntil=0,bootDone=false;
+const STATE_SOUND={BOOT:'boot',WAKE:'wake',LISTENING:'listen',
+ SUCCESS:'complete',ERROR:'error',WARNING:'warn',SHUTDOWN:'shutdown',
+ CONFIRMATION:'confirm'};
+function setState(next,holdMs){if(!CORE_STATES.includes(next))next='IDLE';
+ const changed=next!==state;state=next;
+ if(holdMs)stateHoldUntil=Date.now()+holdMs;
+ document.body.dataset.state=next;
+ $('stateText').textContent=next+' · H24';
+ $('coreState').textContent=next;
+ $('hudState').textContent=STATE_LABEL[next];
+ $('stateLine').className=(next==='ERROR'||next==='OFFLINE')?'err':
+  (next==='IDLE'||next==='SUCCESS'||next==='SLEEP'?'':'busy');
+ if(changed&&STATE_SOUND[next])Sound.play(STATE_SOUND[next]);
+ if(next==='BOOT')$('bootPhase').textContent='Avvio dei sistemi';
+ if(next!=='BOOT'&&!bootDone){bootDone=true;
+  const veil=$('bootVeil');veil.classList.add('gone');
+  setTimeout(()=>veil.remove(),1400)}}
+/* stati protetti: il polling non ruba ascolto/parola/trascrizione ecc. */
+const PROTECTED_STATES=['WAKE','LISTENING','UNDERSTANDING','THINKING',
+ 'SPEAKING','INTERRUPTED','CONFIRMATION','SHUTDOWN'];
+const stateProtected=()=>PROTECTED_STATES.includes(state)||Date.now()<stateHoldUntil;
+
+/* ===== Suoni di interfaccia originali (WebAudio, nessun campione):
+   oscillatori + filtro + inviluppo, volume regolabile e muto persistenti.
+   L'uscita passa da un AnalyserNode reale che alimenta il nucleo. ===== */
+const Sound={ctx:null,master:null,analyser:null,
+ volume:Math.min(1,Math.max(0,parseFloat(localStorage.getItem('jarvis_sound_vol')??'0.5')||0)),
+ muted:localStorage.getItem('jarvis_sound_muted')==='1',
+ ensure(){if(this.ctx){if(this.ctx.state==='suspended')this.ctx.resume();return true}
+  const AC=window.AudioContext||window.webkitAudioContext;if(!AC)return false;
+  this.ctx=new AC();
+  this.master=this.ctx.createGain();
+  this.analyser=this.ctx.createAnalyser();this.analyser.fftSize=512;
+  const comp=this.ctx.createDynamicsCompressor();
+  this.master.connect(this.analyser);this.analyser.connect(comp);
+  comp.connect(this.ctx.destination);this.apply();return true},
+ apply(){if(this.master)this.master.gain.setTargetAtTime(
+   this.muted?0:this.volume*.5,this.ctx.currentTime,.03);
+  const btn=$('soundBtn'),mute=$('soundMute'),vol=$('soundVol');
+  if(btn)btn.textContent=this.muted||this.volume===0?'♪̸':'♪';
+  if(mute){mute.textContent=this.muted?'Riattiva':'Muto';
+   mute.setAttribute('aria-pressed',String(this.muted))}
+  if(vol&&document.activeElement!==vol)vol.value=Math.round(this.volume*100)},
+ setVolume(v){this.volume=Math.min(1,Math.max(0,v));
+  localStorage.setItem('jarvis_sound_vol',String(this.volume));
+  if(this.volume>0)this.muted=false,localStorage.setItem('jarvis_sound_muted','0');
+  this.ensure();this.apply()},
+ toggleMute(){this.muted=!this.muted;
+  localStorage.setItem('jarvis_sound_muted',this.muted?'1':'0');
+  this.ensure();this.apply();if(!this.muted)this.play('listen')},
+ tone(freq,delay,dur,type='sine',gain=.5,slideTo=null){if(!this.ctx)return;
+  const t0=this.ctx.currentTime+delay,osc=this.ctx.createOscillator(),
+   g=this.ctx.createGain(),f=this.ctx.createBiquadFilter();
+  osc.type=type;osc.frequency.setValueAtTime(freq,t0);
+  if(slideTo)osc.frequency.exponentialRampToValueAtTime(slideTo,t0+dur);
+  f.type='lowpass';f.frequency.value=4200;f.Q.value=.7;
+  g.gain.setValueAtTime(0,t0);
+  g.gain.linearRampToValueAtTime(gain,t0+.018);
+  g.gain.exponentialRampToValueAtTime(.0001,t0+dur);
+  osc.connect(f);f.connect(g);g.connect(this.master);
+  osc.start(t0);osc.stop(t0+dur+.05)},
+ play(name){if(this.muted||this.volume===0)return;
+  if(!this.ctx)return; /* prima del gesto utente: silenzio, niente autoplay */
+  const T=this.tone.bind(this);
+  if(name==='boot'){T(196,0,1.15,'sine',.34);T(294,.16,1.05,'sine',.26);
+   T(392,.34,.95,'triangle',.2);T(587.33,.55,.8,'sine',.13,880)}
+  else if(name==='wake'){T(880,0,.34,'sine',.3);T(1318.5,.13,.42,'sine',.24)}
+  else if(name==='listen')T(659.25,0,.22,'sine',.2,783.99);
+  else if(name==='complete'){T(523.25,0,.3,'triangle',.22);
+   T(783.99,.13,.42,'sine',.22)}
+  else if(name==='confirm'){T(440,0,.26,'sine',.24);T(440,.34,.26,'sine',.24)}
+  else if(name==='warn')T(349.23,0,.4,'triangle',.26,311.13);
+  else if(name==='error'){T(220,0,.5,'sawtooth',.1,164.81);
+   T(110,0,.55,'sine',.24,82.41)}
+  else if(name==='shutdown'){T(587.33,0,.7,'sine',.2,293.66);
+   T(196,.25,.9,'sine',.22,98)}
+  else if(name==='click')T(1174.66,0,.09,'sine',.1);
+  else if(name==='open')T(493.88,0,.24,'sine',.14,739.99)}};
+/* primo gesto utente: sblocca l'audio e, se l'avvio è già finito, suona BOOT */
+addEventListener('pointerdown',()=>{if(Sound.ensure()&&bootDone&&!Sound.bootPlayed){
+ Sound.bootPlayed=true;Sound.play('boot')}},{once:false});
+document.body.dataset.state='BOOT';
 /* ---------- API + token salvato ---------- */
 let tokenWaiters=[];
-function askToken(){return new Promise(res=>{tokenWaiters.push(res);
+function askToken(){setState('CONFIRMATION'); /* token richiesto: attesa autorizzazione */
+ return new Promise(res=>{tokenWaiters.push(res);
  $('tokenOverlay').classList.add('open');$('tokenInput').focus()})}
-$('tokenSave').onclick=()=>{const v=$('tokenInput').value.trim();
+$('tokenSave').onclick=()=>{setState('BOOT');const v=$('tokenInput').value.trim();
  if(v)localStorage.setItem('jarvis_token',v);
  $('tokenOverlay').classList.remove('open');
  tokenWaiters.splice(0).forEach(r=>r(v))};
@@ -474,7 +760,7 @@ document.addEventListener('click',e=>{if(!$('historyMenu').contains(e.target)
  &&e.target.id!=='historyBtn')$('historyMenu').classList.remove('open')});
 /* ---------- chat streaming (NDJSON) + TTS per frasi in arrivo ---------- */
 function renderChat(){const t=curTab();
- $('coreBox').classList.toggle('compact',t.messages.length>0);
+ document.body.classList.toggle('has-msgs',t.messages.length>0);
  $('chat').innerHTML=t.messages.map(m=>
   `<div class="msg ${m.me?'me':''}"><div class="who">${esc(m.who)}</div>${esc(m.text)}${
    m.meta?`<div class="meta">${esc(m.meta)}</div>`:''}</div>`).join('');
@@ -509,7 +795,7 @@ async function send(text,viaVoice=false){
   +(attachment.text?`\n${attachment.text}`:'');
   attachment=null;$('attachChip').style.display='none';$('fileInput').value=''}
  pushMsg('Andrea',text||'(allegato)',true,viaVoice?'via voce':'');
- setState('THINKING');const t0=performance.now();let firstMs=null;
+ setState('UNDERSTANDING'); /* comprensione + Neural Router sceglie provider/modello */const t0=performance.now();let firstMs=null;
  const draft=pushMsg('JARVIS','…',false,'');
  let spokenUpTo=0,reply='';
  const feedSpeech=final=>{ /* sintesi progressiva: parla le frasi complete */
@@ -525,6 +811,7 @@ async function send(text,viaVoice=false){
    headers:{'Content-Type':'application/json',...(t?{Authorization:'Bearer '+t}:{})},
    body:JSON.stringify({text:payload,thread_id:curTab().threadId})});
   if(!r.ok||!r.body)throw new Error('stream HTTP '+r.status);
+  setState('THINKING'); /* rotta scelta, in attesa del primo token */
   const reader=r.body.getReader(),dec=new TextDecoder();let buf='';
   for(;;){const {done,value}=await reader.read();if(done)break;
    buf+=dec.decode(value,{stream:true});
@@ -533,7 +820,7 @@ async function send(text,viaVoice=false){
     let chunk;try{chunk=JSON.parse(line)}catch(e){continue}
     if(chunk.thread_id){curTab().threadId=chunk.thread_id;saveTabs()}
     if(chunk.type==='delta'&&chunk.content){
-     if(firstMs===null)firstMs=performance.now()-t0;
+     if(firstMs===null){firstMs=performance.now()-t0;setState(speakOn?'SPEAKING':'THINKING')}
      reply+=chunk.content;draft.text=reply;renderChat();feedSpeech(false)}
     if(chunk.type==='error'&&!reply)throw new Error(chunk.error||'errore stream')}}
   if(!reply)throw new Error('risposta vuota dallo stream');
@@ -543,7 +830,8 @@ async function send(text,viaVoice=false){
    Math.round(firstMs)+' ms':''} · streaming`;
   saveTabs();renderChat();
   $('sub').textContent=`Risposta in ${(ms/1000).toFixed(1)}s · thread ${curTab().threadId||'—'}`;
-  if(state==='THINKING')setState(speechSynthesis?.speaking?'SPEAKING':'IDLE');
+  if(['UNDERSTANDING','THINKING','SPEAKING'].includes(state))
+   setState(speechSynthesis?.speaking?'SPEAKING':'SUCCESS',speechSynthesis?.speaking?0:1800);
  }catch(e){ /* degrado onesto: endpoint classico, dichiarato nel meta */
   try{const r=await api('/api/system/chat',{method:'POST',
     body:JSON.stringify({text:payload,thread_id:curTab().threadId})});
@@ -553,7 +841,8 @@ async function send(text,viaVoice=false){
    draft.text=reply;
    draft.meta=`${(ms/1000).toFixed(1)}s · fallback non-streaming (${e.message})`;
    saveTabs();renderChat();speak(reply);
-   if(state==='THINKING')setState('IDLE');
+   if(['UNDERSTANDING','THINKING','SPEAKING'].includes(state))
+    setState(speechSynthesis?.speaking?'SPEAKING':'SUCCESS',speechSynthesis?.speaking?0:1800);
   }catch(e2){setState('ERROR');draft.text='Errore, signore: '+e2.message;
    draft.meta='';saveTabs();renderChat()}}}
 $('chatForm').onsubmit=e=>{e.preventDefault();const v=$('chatText').value;
@@ -589,15 +878,21 @@ async function startAnalyser(){ /* livello audio REALE dal microfono */
   voiceCtx=voiceCtx||new (window.AudioContext||window.webkitAudioContext)();
   if(!analyser){analyser=voiceCtx.createAnalyser();analyser.fftSize=512;
    voiceCtx.createMediaStreamSource(micStream).connect(analyser)}
-  const data=new Uint8Array(analyser.fftSize);
+  const data=new Uint8Array(analyser.fftSize),
+   freq=new Uint8Array(analyser.frequencyBinCount);
   (function loop(){requestAnimationFrame(loop);
    if(!analyser)return;analyser.getByteTimeDomainData(data);
+   analyser.getByteFrequencyData(freq);
+   const band=(a,b)=>{let t=0;for(let i=a;i<b&&i<freq.length;i++)t+=freq[i];
+    return Math.min(1,t/Math.max(1,(b-a)*255)*1.9)};
+   audioBands={bass:band(1,9),mid:band(9,64),treble:band(64,190)};
    let sum=0;for(const v of data){const d=(v-128)/128;sum+=d*d}
    const rms=Math.sqrt(sum/data.length);
    audioLevel=Math.max(audioLevel*.86,Math.min(1,rms*4));
    /* barge-in: Andrea parla sopra JARVIS -> sintesi interrotta subito */
    if(state==='SPEAKING'&&rms>.14&&Date.now()<speakingUntil-400){
-    stopSpeaking();setState('LISTENING');
+    stopSpeaking();setState('INTERRUPTED',700);
+    setTimeout(()=>{if(state==='INTERRUPTED')setState('LISTENING')},720);
     $('transcript').textContent='La ascolto, signore…'}
   })();
   return true}catch(e){return false}}
@@ -612,10 +907,12 @@ function handleTranscript(finalText,interim){
  const heard=(finalText+' '+interim).trim();
  if(!commandMode){ /* in attesa della wake word «Jarvis» */
   const m=heard.match(/\bjarvis\b[,.!]?\s*(.*)$/i);
-  if(m){commandMode=true;stopSpeaking();setState('LISTENING');
+  if(m){commandMode=true;stopSpeaking();setState('WAKE',900);
+   setTimeout(()=>{if(state==='WAKE')setState('LISTENING')},950);
    heardFinal=m[1]||'';$('transcript').textContent='Sì, signore? '+heardFinal;
    if(heardFinal)armSilenceVAD()}
   return}
+ if(finalText||interim)setState('UNDERSTANDING');
  if(finalText){heardFinal=(heardFinal+' '+finalText.replace(/\bjarvis\b/i,'')).trim();
   armSilenceVAD()}
  $('transcript').textContent=heardFinal||interim}
@@ -631,7 +928,9 @@ function startRecognition(continuous){
   for(let i=e.resultIndex;i<e.results.length;i++){
    if(e.results[i].isFinal)fin+=e.results[i][0].transcript;
    else inter+=e.results[i][0].transcript}
-  if(!continuous){commandMode=true;heardFinal=(heardFinal+' '+fin).trim();
+  if(!continuous){commandMode=true;
+   if(fin||inter)setState('UNDERSTANDING');
+   heardFinal=(heardFinal+' '+fin).trim();
    $('transcript').textContent=heardFinal||inter;if(fin)armSilenceVAD()}
   else handleTranscript(fin,inter)};
  rec.onerror=e=>{if(e.error==='not-allowed'||e.error==='service-not-allowed'){
@@ -666,14 +965,19 @@ $('micBtn').onclick=async()=>{ /* fallback pulsante: parla ora, barge-in incluso
   $('micBtn').classList.add('live');$('transcript').textContent='La ascolto, signore…'}}
 /* ---------- palette ⌘K: ricerca globale ---------- */
 let paletteItems=[],paletteSel=0;
-function openPalette(){$('paletteOverlay').classList.add('open');
+function openPalette(){Sound.ensure();Sound.play('open');
+ $('paletteOverlay').classList.add('open');
  $('paletteInput').value='';renderPalette('');$('paletteInput').focus()}
 function closePalette(){$('paletteOverlay').classList.remove('open')}
 $('searchBtn').onclick=openPalette;
 $('paletteOverlay').onclick=e=>{if(e.target.id==='paletteOverlay')closePalette()};
 document.addEventListener('keydown',e=>{
  if((e.metaKey||e.ctrlKey)&&e.key.toLowerCase()==='k'){e.preventDefault();openPalette()}
- if(e.key==='Escape'){closePalette();$('tokenOverlay').classList.remove('open')}});
+ if(e.key==='Escape'){closePalette();$('tokenOverlay').classList.remove('open');
+  toggleMenu(false);toggleRail(false);
+  if(section!=='jarvis')show('jarvis')}
+ if((e.key==='f'||e.key==='F')&&!/INPUT|TEXTAREA|SELECT/.test(document.activeElement?.tagName||''))
+  toggleFullscreen()});
 async function renderPalette(q){
  const items=[];
  sectionsCache.filter(s=>s.label.toLowerCase().includes(q.toLowerCase()))
@@ -766,17 +1070,19 @@ async function loadModels(){const m=await apiOptional('/api/system/models');if(!
  $('modelSelect').innerHTML='<option value="">Automatico</option>'+names.map(n=>
   `<option ${m.manual_model===n?'selected':''} value="${esc(n)}">${esc(n)}${
    installed.includes(n)?'':' (da scaricare)'}</option>`).join('')}
-$('modelSelect').onchange=async e=>{const v=e.target.value;
+$('modelSelect').onchange=async e=>{setState('PLANNING'); /* scelta modello/provider */const v=e.target.value;
  const r=await apiOptional('/api/system/models/select?model_id='+encodeURIComponent(v),
   {method:'POST',body:'{}'});
  $('sub').textContent=r?`Modello: ${v||'automatico (Neural Router)'}, signore.`
-  :'Selezione modello non riuscita, signore.'};
+  :'Selezione modello non riuscita, signore.';
+ setState(r?'IDLE':'WARNING',r?0:2400)};
 function panel(title,lede,html){$('content').innerHTML=
  `<div class="panel"><h3>${esc(title)}</h3>${lede?`<p class="lede">${lede}</p>`:''}${html}</div>`}
 async function show(s){section=s;$('content').innerHTML='';
- $('homeView').style.display=s==='jarvis'?'block':'none';
+ /* il nucleo resta vivo a tutto schermo dietro i pannelli on-demand */
+ document.body.classList.toggle('section-open',s!=='jarvis');
+ toggleMenu(false);
  document.querySelectorAll('.nav').forEach(b=>b.classList.toggle('on',b.dataset.s===s));
- if(innerWidth<=760){$('side').classList.add('hidden');$('scrim').classList.remove('on')}
  $('stage').scrollTop=0;
  const label=sectionsCache.find(x=>x.slug===s)?.label||s;
  try{
@@ -798,6 +1104,7 @@ async function show(s){section=s;$('content').innerHTML='';
  }catch(e){setState('ERROR');panel(label,'',`<p class="small">${esc(e.message)}</p>`)}}
 /* ---------- tempo reale: runs, agenti, eventi (polling API esistenti) ---------- */
 const live={runs:[],agents:[],events:[],details:{},ok:false,seenEvents:new Set()};
+let liveFails=0; /* poll KO consecutivi: RECONNECTING poi OFFLINE */
 /* Mappa umana italiana: in interfaccia non compaiono mai codici tecnici
    (orchestrator.step_working, awaiting_confirmation, nomi tool grezzi…). */
 const RUN_LABEL={queued:'In coda',working:'Al lavoro',completed:'Completato',
@@ -990,16 +1297,19 @@ function eventText(e){const p=e.payload||{};
  if(p.tool)return humanTool(p.tool);
  return ''}
 async function pollLive(){
- const [runs,agents,events]=await Promise.all([
+ let freshEvents=[];
+ const [runs,agents,events,uiState]=await Promise.all([
   apiOptional('/api/system/orchestrator/runs?limit=12'),
   apiOptional('/api/system/workspace/agents'),
-  apiOptional('/api/system/events?limit=40')]);
+  apiOptional('/api/system/events?limit=40'),
+  apiOptional('/api/system/ui-state')]); /* 20 stati backend ui_states.py */
  live.ok=!!(runs||agents||events);
  if(runs)live.runs=runs.runs||[];
  if(agents)live.agents=agents.agents||[];
  if(events){live.events=events.items||[];
   /* reazione del nucleo a eventi reali nuovi */
   const fresh=live.events.filter(e=>!live.seenEvents.has(e.id));
+  freshEvents=fresh;
   fresh.forEach(e=>live.seenEvents.add(e.id));
   if(fresh.length){
    const last=fresh[fresh.length-1];
@@ -1013,13 +1323,36 @@ async function pollLive(){
   if(!live.details[r.id]||r.status==='working'){
    const d=await apiOptional('/api/system/orchestrator/runs/'+encodeURIComponent(r.id));
    if(d)live.details[r.id]=d}}
- /* stato nucleo da lavoro reale (senza rubare ascolto/parola/pensiero) */
- const busy=live.agents.some(a=>a.state==='working')||
-  live.runs.some(r=>r.status==='working');
- if(!['LISTENING','SPEAKING','THINKING'].includes(state))
-  setState(busy?'EXECUTING':'IDLE');
+ /* stato nucleo da lavoro/eventi reali, senza rubare gli stati protetti
+    (ascolto, parola, trascrizione, instradamento, streaming…) */
+ if(!stateProtected()){
+  const lastEv=freshEvents[freshEvents.length-1];
+  const awaiting=live.runs.some(r=>r.status==='awaiting_confirmation');
+  const workingAgents=live.agents.filter(a=>a.state==='working').length;
+  const busy=workingAgents>0||live.runs.some(r=>r.status==='working');
+  const queued=live.runs.some(r=>r.status==='queued');
+  const retry=live.runs.some(r=>r.status==='retry_wait'||r.status==='suspended');
+  const backend=uiState&&CORE_STATES.includes(uiState.state)?uiState.state:null;
+  if(!live.ok){liveFails++;setState(liveFails>=3?'OFFLINE':'RECONNECTING')}
+  else if(lastEv&&/tool\.started/.test(lastEv.type))
+   setState(/web_search|web_fetch|memory_search/.test(lastEv.payload?.tool||'')
+    ?'RESEARCHING':'EXECUTING',2600);
+  else if(lastEv&&/(run|agent\.task)\.completed|deliver/.test(lastEv.type))
+   setState('SUCCESS',2800);
+  else if(lastEv&&/(interrupted|cancelled|barge)/.test(lastEv.type))
+   setState('INTERRUPTED',2400);
+  else if(lastEv&&/(failed|error)/.test(lastEv.type))setState('ERROR',3200);
+  else if(awaiting||backend==='CONFIRMATION')setState('CONFIRMATION');
+  else if(retry||backend==='RECONNECTING')setState('RECONNECTING',2400);
+  else if(backend==='SLEEP')setState('SLEEP'); /* non disturbare reale */
+  else if(backend==='PLANNING'||backend==='RESEARCHING')setState(backend);
+  else if(workingAgents>1)setState('MULTITASKING');
+  else if(busy)setState('EXECUTING');
+  else if(queued)setState('PLANNING');
+  else setState('IDLE');
+  if(live.ok)liveFails=0}
  if(!live.ok)$('coreEvent').textContent=
-  'Eventi di sistema non disponibili: nucleo in idle dichiarato, nessun dato simulato.';
+  'Eventi di sistema non disponibili: nucleo non collegato dichiarato, nessun dato simulato.';
  renderRail();
  if(section==='ufficio')renderUfficioBody();
  if(section==='organigramma')paintOrgStates();
@@ -1100,7 +1433,8 @@ async function consegne(){
 window.decideDelivery=async(id,status)=>{
  await api(`/api/system/workspace/items/${id}`,
   {method:'PATCH',body:JSON.stringify({status})});
- setState(status==='approvata'?'EXECUTING':'IDLE');loadNav();consegne();pollLive()};
+ setState(status==='approvata'?'EXECUTING':'SUCCESS',status==='approvata'?0:1800);
+ loadNav();consegne();pollLive()};
 /* ---------- organigramma interattivo: SVG, collegamenti dinamici ---------- */
 let orgSelected=null,orgAgents=[];
 async function organigramma(selected){
@@ -1170,7 +1504,8 @@ window.assignAgent=async slug=>{const goal=$('assignGoal').value.trim();if(!goal
  setState('EXECUTING');
  const r=await api(`/api/system/workspace/agents/${slug}/assign`,
   {method:'POST',body:JSON.stringify({goal,run:true})});
- setState('IDLE');alert(r.run?.task?.result?.content||r.run?.error||'Attività registrata, signore.');
+ setState(r.run?.error?'ERROR':'SUCCESS',2400);
+ alert(r.run?.task?.result?.content||r.run?.error||'Attività registrata, signore.');
  loadNav();organigramma(slug);pollLive()};
 window.agentState=async(slug,st)=>{await api(
  `/api/system/workspace/agents/${slug}/state?state=${st}`,{method:'POST',body:'{}'});
@@ -1376,10 +1711,10 @@ async function memoria(){const [m,g]=await Promise.all([
   <div class="row"><input class="f" id="memNew" placeholder="Ricorda che…">
   <button class="act" onclick="addMemory()">Memorizza</button></div>`)}
 window.addMemory=async()=>{const v=$('memNew').value.trim();if(!v)return;
- setState('LEARNING');
+ setState('EXECUTING'); /* salvataggio memoria reale */
  await api('/api/system/memory',{method:'POST',
   body:JSON.stringify({content:v,category:'long_term'})});
- setState('IDLE');show('memoria')};
+ setState('SUCCESS',1800);show('memoria')};
 async function learning(){const {learnings}=await api('/api/system/workspace/learnings');
  panel('Auto Learning','Procedure apprese da correzioni ed esperienze: approvabili e '+
   'reversibili, nessun addestramento simulato, nessun apprendimento silenzioso.',
@@ -1391,10 +1726,10 @@ async function learning(){const {learnings}=await api('/api/system/workspace/lea
    <button class="act ghost" onclick="learnAct(${l.id},'revert')">Ripristina</button>
    </div></div>`).join('')
    ||'<p class="small">Nessun apprendimento proposto ancora, signore.</p>'}</div>`)}
-window.learnAct=async(id,a)=>{setState('LEARNING');
+window.learnAct=async(id,a)=>{setState('EXECUTING'); /* salvataggio memoria reale */
  await api(`/api/system/workspace/learnings/${id}/action`,
   {method:'POST',body:JSON.stringify({action:a})});
- setState('IDLE');loadNav();show('auto-learning')};
+ setState('SUCCESS',1800);loadNav();show('auto-learning')};
 async function integrazioni(){const {integrations}=await api('/api/system/workspace/integrations');
  panel('Integrazioni','Stato reale dei collegamenti: le credenziali vivono solo nel .env del server.',
   `<div class="grid">${integrations.map(i=>`<div class="card"><b>${esc(i.name)}</b>
@@ -1472,7 +1807,7 @@ window.setAutonomy=async l=>{await api(
  `/api/system/workspace/autonomy?level=${l}`,{method:'POST',body:'{}'});show('sicurezza')};
 window.killSwitch=async()=>{if(!confirm('Fermo tutte le automazioni, signore?'))return;
  await api('/api/system/kill-switch?enabled=true',{method:'POST',body:'{}'});
- alert('Automazioni fermate, signore.')};
+ setState('WARNING',3200);alert('Automazioni fermate, signore.')};
 async function impostazioni(){
  panel('Impostazioni','Chiavi provider e credenziali SIP vivono solo nel .env sul server, '+
   'mai nel browser o in chat. Il token di accesso resta su questo dispositivo.',
@@ -1485,25 +1820,46 @@ async function impostazioni(){
    <p class="small">Modello selezionabile dal chip nel composer; «Automatico» lascia decidere
    il Neural Router in base a compito, quota e latenza.</p>`)}
 window.askToken=askToken;
+
+/* ===== menu discreto on-demand + schermo intero ===== */
+function toggleMenu(force){const open=force!==undefined?force:
+ !document.body.classList.contains('menu-open');
+ document.body.classList.toggle('menu-open',open);
+ if(open)Sound.play('open')}
+function toggleFullscreen(){Sound.ensure();
+ if(document.fullscreenElement)document.exitFullscreen().catch(()=>{});
+ else document.documentElement.requestFullscreen?.().catch(()=>{})}
+$('burger').onclick=()=>{Sound.ensure();toggleMenu()};
+$('scrim').onclick=()=>toggleMenu(false);
+$('fsBtn').onclick=toggleFullscreen;
+$('menuFullscreen').onclick=()=>{toggleMenu(false);toggleFullscreen()};
+$('soundBtn').onclick=()=>Sound.toggleMute();
+$('soundMute').onclick=()=>Sound.toggleMute();
+$('soundVol').oninput=e=>Sound.setVolume(+e.target.value/100);
+$('menuRail').onclick=()=>{toggleMenu(false);toggleRail()};
+$('menuHistory').onclick=()=>{toggleMenu(false);$('historyBtn').click()};
+$('menuNewTab').onclick=()=>{toggleMenu(false);newTab()};
+Sound.apply();
+addEventListener('pagehide',()=>setState('SHUTDOWN'));
 /* pannello incarichi: larghezza trascinabile, comprimibile, cassetto su tablet/iPhone */
 (function(){const rail=$('rail');
  const saved=+localStorage.getItem('jarvis_rail_w')||0;
  if(saved>=280&&saved<=760)rail.style.setProperty('--railW',saved+'px');
- if(localStorage.getItem('jarvis_rail_collapsed')==='1'&&innerWidth>1380)
-  rail.classList.add('collapsed');
+ rail.classList.add('collapsed'); /* chiuso di default, anche se salvato aperto */
  const syncBtn=()=>{$('railToggle').textContent=
-  (innerWidth<=1380?rail.classList.contains('open')
-   :!rail.classList.contains('collapsed'))?'Chiudi incarichi':'Incarichi'};
- window.toggleRail=()=>{if(innerWidth<=1380){
-   const open=rail.classList.toggle('open');
-   $('railScrim').classList.toggle('on',open)}
-  else{const c=rail.classList.toggle('collapsed');
-   localStorage.setItem('jarvis_rail_collapsed',c?'1':'0')}
-  syncBtn()};
+  rail.classList.contains('open')?'Chiudi incarichi':'Incarichi'};
+ /* cassetto on-demand a ogni larghezza: mai dashboard di default;
+    jarvis_rail_collapsed ricorda solo l'ultima scelta dell'utente */
+ window.toggleRail=force=>{const open=force!==undefined?force:
+   !rail.classList.contains('open');
+  rail.classList.toggle('open',open);
+  rail.classList.toggle('collapsed',!open);
+  $('railScrim').classList.toggle('on',open);
+  localStorage.setItem('jarvis_rail_collapsed',open?'0':'1');
+  if(open)Sound.play('open');syncBtn()};
  $('railToggle').onclick=toggleRail;
  $('railCollapse').onclick=toggleRail;
- $('railScrim').onclick=()=>{rail.classList.remove('open');
-  $('railScrim').classList.remove('on');syncBtn()};
+ $('railScrim').onclick=()=>toggleRail(false);
  const grip=$('railGrip');let drag=null;
  grip.addEventListener('pointerdown',e=>{drag={x:e.clientX,
    w:rail.getBoundingClientRect().width};
@@ -1519,15 +1875,12 @@ window.askToken=askToken;
  grip.addEventListener('dblclick',()=>{rail.style.removeProperty('--railW');
   localStorage.removeItem('jarvis_rail_w')});
  addEventListener('resize',syncBtn);syncBtn()})();
-$('burger').onclick=()=>{const hidden=$('side').classList.toggle('hidden');
- $('scrim').classList.toggle('on',!hidden&&innerWidth<=760)};
-$('scrim').onclick=()=>{$('side').classList.add('hidden');
- $('scrim').classList.remove('on')};
-if(innerWidth<=760)$('side').classList.add('hidden');
+/* menu discreto: chiuso di default a ogni larghezza (niente sidebar) */
 renderTabs();renderChat();
-loadNav().then(()=>{show('jarvis');loadModels();pollLive();
+loadNav().then(()=>{setState('IDLE');show('jarvis');loadModels();pollLive();
  setInterval(()=>{if(!document.hidden)pollLive()},4000)})
- .catch(e=>{setState('ERROR');$('sub').textContent=e.message});
+ .catch(e=>{setState('OFFLINE');$('sub').textContent=
+  'Sistemi non raggiungibili, signore: '+e.message});
 if('serviceWorker' in navigator)
  navigator.serviceWorker.register('/api/system/sw.js').catch(()=>{});
 /* ---------- sfera neurale WebGL: entità viva nero/oro ----------
@@ -1602,6 +1955,96 @@ if('serviceWorker' in navigator)
   const ii=impCursor%N_IMP;impCursor++;
   impA.set(A,ii*3);impB.set(B,ii*3);impC.set(C,ii*3);impSeed[ii]=Math.random()}
  for(let i=0;i<N_ARC;i++)makeArc(-10,i);
+
+ /* --- strati procedurali: circuiti, geometrie, segmenti concentrici,
+        polvere volumetrica esterna, cuore Fresnel. Tutto generato in
+        codice (nessun asset), rotazioni indipendenti per strato. --- */
+ const sph=(lat,lon,r)=>[r*Math.cos(lat)*Math.cos(lon),r*Math.sin(lat),
+  r*Math.cos(lat)*Math.sin(lon)];
+ const layerLines=[],layerLineSeed=[],layerPts=[],layerPtSeed=[];
+ const pushLine=(a,b,seed)=>{layerLines.push(...a,...b);
+  layerLineSeed.push(seed,seed)};
+ const pushPt=(a,seed)=>{layerPts.push(...a);layerPtSeed.push(seed)};
+ /* circuiti: piste ad angolo retto su gusci sferici + vie (vias) */
+ const N_TRACE=[110,185,270][tier];
+ for(let i=0;i<N_TRACE;i++){let lat=rand(-1.12,1.12),lon=rand(0,6.283);
+  const r=[1.03,1.09,1.16][i%3],seed=Math.random(),steps=5+((Math.random()*5)|0);
+  let prev=sph(lat,lon,r);pushPt(prev,seed);
+  for(let k=0;k<steps;k++){const d=rand(.09,.3)*(Math.random()<.5?-1:1);
+   if(Math.random()<.5)lat=Math.max(-1.25,Math.min(1.25,lat+d));else lon+=d;
+   const next=sph(lat,lon,r);
+   for(let j=0;j<3;j++){const a=sph(lat,lon,r); /* curva sul guscio */
+    const t0=j/3,t1=(j+1)/3;
+    const mix=(u,v,t)=>u+(v-u)*t;
+    pushLine([mix(prev[0],next[0],t0),mix(prev[1],next[1],t0),mix(prev[2],next[2],t0)],
+             [mix(prev[0],next[0],t1),mix(prev[1],next[1],t1),mix(prev[2],next[2],t1)],seed)}
+   prev=next;if(k%2===0)pushPt(prev,seed)}}
+ /* segmenti concentrici: anelli segmentati inclinati, raggi crescenti */
+ const RINGS=[[.38,.5],[.52,-.34],[.68,.22],[.84,-.58],[1.0,.4],[1.14,-.18],[1.29,.66]];
+ RINGS.forEach(([r,tilt],ri)=>{const seed=.12+ri*.13,segs=56+ri*10;
+  const rot=(x,y,z)=>{const cx=Math.cos(tilt),sx=Math.sin(tilt),
+    cz=Math.cos(tilt*.7),sz=Math.sin(tilt*.7);
+   const y1=y*cx-z*sx,z1=y*sx+z*cx;return [x*cz-y1*sz,x*sz+y1*cz,z1]};
+  for(let i=0;i<segs;i++){if(((i+ri*3)%9)>=7)continue; /* vuoti ritmici */
+   const a0=i/segs*6.283,a1=(i+.82)/segs*6.283;
+   pushLine(rot(Math.cos(a0)*r,Math.sin(a0)*r,0),
+            rot(Math.cos(a1)*r,Math.sin(a1)*r,0),seed)}});
+ /* geometrie: icosaedri, ottaedro, cubo, icosfera filiforme */
+ const PHI=(1+Math.sqrt(5))/2;
+ const icoV=[[-1,PHI,0],[1,PHI,0],[-1,-PHI,0],[1,-PHI,0],[0,-1,PHI],[0,1,PHI],
+  [0,-1,-PHI],[0,1,-PHI],[PHI,0,-1],[PHI,0,1],[-PHI,0,-1],[-PHI,0,1]]
+  .map(v=>{const l=Math.hypot(...v);return v.map(x=>x/l)});
+ const icoF=[[0,11,5],[0,5,1],[0,1,7],[0,7,10],[0,10,11],[1,5,9],[5,11,4],
+  [11,10,2],[10,7,6],[7,1,8],[3,9,4],[3,4,2],[3,2,6],[3,6,8],[3,8,9],
+  [4,9,5],[2,4,11],[6,2,10],[8,6,7],[9,8,1]];
+ const edgeSet=new Set(),icoE=[];
+ icoF.forEach(f=>{for(let i=0;i<3;i++){const a=f[i],b=f[(i+1)%3],
+  k=Math.min(a,b)+'-'+Math.max(a,b);
+  if(!edgeSet.has(k)){edgeSet.add(k);icoE.push([a,b])}}});
+ const scaled=(v,r,rotY=0)=>{const c=Math.cos(rotY),sn=Math.sin(rotY);
+  return [(v[0]*c-v[2]*sn)*r,v[1]*r,(v[0]*sn+v[2]*c)*r]};
+ icoE.forEach(([a,b])=>{pushLine(scaled(icoV[a],.6),scaled(icoV[b],.6),.31);
+  pushLine(scaled(icoV[a],1.24,.7),scaled(icoV[b],1.24,.7),.83)});
+ const octa=[[1,0,0],[-1,0,0],[0,1,0],[0,-1,0],[0,0,1],[0,0,-1]];
+ [[0,2],[0,3],[0,4],[0,5],[1,2],[1,3],[1,4],[1,5],[2,4],[4,3],[3,5],[5,2]]
+  .forEach(([a,b])=>pushLine(scaled(octa[a],.82,.4),scaled(octa[b],.82,.4),.57));
+ const cube=[];for(const x of[-1,1])for(const y of[-1,1])for(const z of[-1,1])
+  cube.push([x*.62,y*.62,z*.62]);
+ cube.forEach((v,i)=>cube.forEach((w,j)=>{if(j>i&&
+  v.filter((c,k)=>c!==w[k]).length===1)
+  pushLine(scaled(v,1.02,.9),scaled(w,1.02,.9),.69)}));
+ /* icosfera suddivisa (rete geometrica fine) */
+ const midCache=new Map();
+ const mid=(a,b)=>{const k=Math.min(a,b)+'-'+Math.max(a,b);
+  if(!midCache.has(k)){const m=icoV[a].map((c,i)=>(c+icoV[b][i])/2),
+   l=Math.hypot(...m);icoV.push(m.map(c=>c/l));
+   midCache.set(k,icoV.length-1)}return midCache.get(k)};
+ const subE=new Set();
+ icoF.forEach(([a,b,c])=>{const ab=mid(a,b),bc=mid(b,c),ca=mid(c,a);
+  [[a,ab],[ab,b],[b,bc],[bc,c],[c,ca],[ca,a],[ab,bc],[bc,ca],[ca,ab]]
+   .forEach(([x,y])=>{const k=Math.min(x,y)+'-'+Math.max(x,y);
+    if(!subE.has(k)){subE.add(k);
+     pushLine(scaled(icoV[x],1.1,.25),scaled(icoV[y],1.1,.25),.45)}})});
+ /* polvere volumetrica esterna */
+ const N_DUST=[900,1700,2600][tier];
+ for(let i=0;i<N_DUST;i++){const th=rand(0,6.283),ph=Math.acos(rand(-1,1)),
+   r=1.32+Math.pow(Math.random(),1.6)*1.05;
+  pushPt([r*Math.sin(ph)*Math.cos(th),r*Math.cos(ph)*.92,
+   r*Math.sin(ph)*Math.sin(th)],Math.random())}
+ /* cuore interno: sfera Fresnel volumetrica */
+ const corePos=[];
+ {const LA=22,LO=30;
+  for(let i=0;i<LA;i++)for(let j=0;j<LO;j++){
+   const p00=sph(-1.57+i/LA*3.14,j/LO*6.283,1),
+    p01=sph(-1.57+i/LA*3.14,(j+1)/LO*6.283,1),
+    p10=sph(-1.57+(i+1)/LA*3.14,j/LO*6.283,1),
+    p11=sph(-1.57+(i+1)/LA*3.14,(j+1)/LO*6.283,1);
+   corePos.push(...p00,...p10,...p01,...p01,...p10,...p11)}}
+ const layerLinePos=new Float32Array(layerLines),
+  layerLineSeeds=new Float32Array(layerLineSeed),
+  layerPtPos=new Float32Array(layerPts),
+  layerPtSeeds=new Float32Array(layerPtSeed),
+  coreSpherePos=new Float32Array(corePos);
  /* --- shader condivisi --- */
  const COMMON=`
   uniform float t,uAmp,uAudio,uPulse,uMorph,uSpin,uScale,uAspect;
@@ -1699,6 +2142,85 @@ if('serviceWorker' in navigator)
     float depth=.45+.8*smoothstep(-.95,.95,vZ);
     vec3 col=mix(uCol,vec3(1.,.96,.85),.65);
     gl_FragColor=vec4(col*depth*1.6,(core+halo)*uAlpha*v*depth);}`);
+
+ const layerP=program(
+  `precision mediump float;attribute vec3 p;attribute float s;
+   uniform float t,uAudio,uPulse,uBass,uMid,uTreble,uSpin,uScale,uAspect,uSize,uEnergy;
+   varying float vSeed;varying float vZ;
+   void main(){vec3 q=p;vSeed=s;
+    float dir=step(.5,fract(s*7.31))*2.-1.;
+    float ang=uSpin*(.22+.85*fract(s*3.17))*dir+t*.012*dir;
+    float c=cos(ang),sn=sin(ang);q.xz=mat2(c,-sn,sn,c)*q.xz;
+    float tilt=sin(t*.07+s*9.)*.16+(s-.5)*.35;
+    float ct=cos(tilt),st=sin(tilt);q.yz=mat2(ct,-st,st,ct)*q.yz;
+    q*=1.+uBass*.05+uPulse*.045+uAudio*.03*sin(s*31.-t*4.);
+    vZ=q.z;float persp=1./(1.62-q.z*.55);
+    gl_Position=vec4(q.x*uScale*uAspect*persp,q.y*uScale*persp,q.z*.5,1.);
+    gl_PointSize=uSize*persp*(.7+fract(s*13.7)*1.1+uTreble*.9);}`,
+  `precision mediump float;uniform vec3 uCol;uniform float uAlpha,t,uFlow,uPoint;
+   varying float vSeed;varying float vZ;
+   void main(){if(uPoint>.5){vec2 d=gl_PointCoord-.5;
+     if(length(d)>.5)discard;}
+    float depth=.3+.85*smoothstep(-1.15,1.15,vZ);
+    float wave=.55+.45*sin(vSeed*47.-t*(.6+uFlow*1.6));
+    vec3 col=mix(uCol,vec3(1.,.9,.7),fract(vSeed*5.3)*.35);
+    gl_FragColor=vec4(col*(.5+wave*.9)*depth,uAlpha*depth*(.35+wave*.65));}`);
+ const coreP=program(
+  `precision mediump float;attribute vec3 p;uniform float t,uScale,uAspect,uAudio,uPulse,uBass,uSpin;
+   varying vec3 vN;
+   void main(){vec3 q=p*(.205+uBass*.022+uPulse*.02+uAudio*.014);
+    float c=cos(uSpin*.6),sn=sin(uSpin*.6);q.xz=mat2(c,-sn,sn,c)*q.xz;
+    vN=q;float persp=1./(1.62-q.z*.55);
+    gl_Position=vec4(q.x*uScale*uAspect*persp,q.y*uScale*persp,q.z*.5,1.);}`,
+  `precision mediump float;uniform vec3 uCol;uniform float t,uEnergy,uMid;
+   varying vec3 vN;
+   void main(){vec3 n=normalize(vN);
+    float fres=pow(1.-abs(n.z),2.3);
+    float bands=.5+.5*sin(n.y*16.-t*2.2+uMid*5.);
+    float veins=pow(.5+.5*sin((n.x+n.y*1.7)*22.+t*1.3),6.);
+    vec3 col=mix(uCol,vec3(1.,.93,.76),fres*.7);
+    float a=(fres*.85+bands*.05+veins*.14)*(.34+uEnergy*.55);
+    gl_FragColor=vec4(col*(.45+fres*1.25+bands*.15),a);}`);
+ /* bloom cinematografico: scena su framebuffer, poi shader di
+    composizione con alone radiale multi-tap e soglia luminosa */
+ const bloomP=program(
+  `attribute vec2 p;varying vec2 vUv;
+   void main(){vUv=p*.5+.5;gl_Position=vec4(p,0.,1.);}`,
+  `precision mediump float;varying vec2 vUv;
+   uniform sampler2D uTex;uniform vec2 uTexel;uniform float uStrength;
+   vec3 bright(vec3 c){float l=max(c.r,max(c.g,c.b));
+    return c*smoothstep(.24,.88,l);}
+   void main(){vec3 base=texture2D(uTex,vUv).rgb;
+    vec3 glow=vec3(0.);float wsum=0.;
+    for(int i=0;i<8;i++){float a=float(i)*.7854;
+     vec2 dir=vec2(cos(a),sin(a));
+     for(int j=1;j<=2;j++){float r=float(j)*1.6;
+      float w=1./(r*1.7);
+      glow+=bright(texture2D(uTex,vUv+dir*uTexel*r*2.6).rgb)*w;wsum+=w;}}
+    glow/=max(wsum,1.);
+    vec3 col=min(base+glow*uStrength,vec3(1.18));
+    col=col/(1.+col*.32); /* rolloff filmico, niente bruciature */
+    float vig=smoothstep(1.32,.42,length(vUv-.5)*1.72);
+    gl_FragColor=vec4(col*(.32+.68*vig),1.);}`);
+ let bloomFB=null,bloomTex=null,bloomW=0,bloomH=0,bloomOk=false;
+ function ensureBloom(w,h){const bs=quality<.75?.5:.72;
+  const bw=Math.max(2,Math.round(w*bs)),bh=Math.max(2,Math.round(h*bs));
+  /* scena quasi a piena risoluzione; a qualità ridotta il bloom scala */
+  if(bloomOk&&bw===bloomW&&bh===bloomH)return true;
+  if(!bloomTex){bloomTex=gl.createTexture();bloomFB=gl.createFramebuffer()}
+  gl.bindTexture(gl.TEXTURE_2D,bloomTex);
+  gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.LINEAR);
+  gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MAG_FILTER,gl.LINEAR);
+  gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_S,gl.CLAMP_TO_EDGE);
+  gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_T,gl.CLAMP_TO_EDGE);
+  gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,bw,bh,0,gl.RGBA,gl.UNSIGNED_BYTE,null);
+  gl.bindFramebuffer(gl.FRAMEBUFFER,bloomFB);
+  gl.framebufferTexture2D(gl.FRAMEBUFFER,gl.COLOR_ATTACHMENT0,
+   gl.TEXTURE_2D,bloomTex,0);
+  bloomOk=gl.checkFramebufferStatus(gl.FRAMEBUFFER)===gl.FRAMEBUFFER_COMPLETE;
+  gl.bindFramebuffer(gl.FRAMEBUFFER,null);
+  gl.bindTexture(gl.TEXTURE_2D,null); /* niente feedback texture/FBO */
+  bloomW=bw;bloomH=bh;return bloomOk}
  function buffer(data,dynamic){const b=gl.createBuffer();
   gl.bindBuffer(gl.ARRAY_BUFFER,b);
   gl.bufferData(gl.ARRAY_BUFFER,data,dynamic?gl.DYNAMIC_DRAW:gl.STATIC_DRAW);
@@ -1709,7 +2231,10 @@ if('serviceWorker' in navigator)
   arc:buffer(arcPos,true),arcT:buffer(arcT,true),
   arcSeed:buffer(arcSeed,true),arcBirth:buffer(arcBirth,true),
   impA:buffer(impA,true),impB:buffer(impB,true),
-  impC:buffer(impC,true),impS:buffer(impSeed,true)};
+  impC:buffer(impC,true),impS:buffer(impSeed,true),
+  layerL:buffer(layerLinePos),layerLS:buffer(layerLineSeeds),
+  layerP:buffer(layerPtPos),layerPS:buffer(layerPtSeeds),
+  core:buffer(coreSpherePos)};
  function bind(P,name,buf,size){gl.bindBuffer(gl.ARRAY_BUFFER,buf);
   const loc=gl.getAttribLocation(P.pr,name);
   if(loc<0)return;gl.enableVertexAttribArray(loc);
@@ -1719,19 +2244,36 @@ if('serviceWorker' in navigator)
    const loc=gl.getAttribLocation(P.pr,inf.name);
    if(loc>=0)gl.disableVertexAttribArray(loc)}}
  /* --- parametri per stato: transizioni morbide, mai salti --- */
- const TARGET={IDLE:{amp:.45,spin:.05,energy:.38,flow:.22,frac:.3},
+ const TARGET={BOOT:{amp:.8,spin:.18,energy:.55,flow:.5,frac:.45},
+  IDLE:{amp:.45,spin:.05,energy:.38,flow:.22,frac:.3},
+  WAKE:{amp:1.25,spin:.14,energy:1.05,flow:.9,frac:.8},
   LISTENING:{amp:1.0,spin:.09,energy:.72,flow:.55,frac:.55},
+  UNDERSTANDING:{amp:.95,spin:.11,energy:.8,flow:.7,frac:.65},
   THINKING:{amp:1.35,spin:.24,energy:1.0,flow:1.05,frac:.85},
-  SPEAKING:{amp:1.1,spin:.12,energy:.86,flow:.8,frac:.7},
+  RESEARCHING:{amp:1.15,spin:.3,energy:.95,flow:1.15,frac:.9},
+  PLANNING:{amp:1.2,spin:.2,energy:.98,flow:1.0,frac:.88},
   EXECUTING:{amp:1.6,spin:.32,energy:1.25,flow:1.5,frac:1},
-  LEARNING:{amp:1.2,spin:.16,energy:.95,flow:.9,frac:.8},
-  ERROR:{amp:1.9,spin:.03,energy:1.4,flow:1.7,frac:1}};
+  MULTITASKING:{amp:1.7,spin:.36,energy:1.32,flow:1.65,frac:1},
+  SPEAKING:{amp:1.1,spin:.12,energy:.86,flow:.8,frac:.7},
+  INTERRUPTED:{amp:.9,spin:.04,energy:.7,flow:.4,frac:.5},
+  CONFIRMATION:{amp:.7,spin:.04,energy:.62,flow:.32,frac:.35},
+  SUCCESS:{amp:1.0,spin:.1,energy:.92,flow:.75,frac:.7},
+  WARNING:{amp:1.5,spin:.05,energy:1.18,flow:1.25,frac:.9},
+  ERROR:{amp:1.9,spin:.03,energy:1.4,flow:1.7,frac:1},
+  RECONNECTING:{amp:.85,spin:.08,energy:.6,flow:.5,frac:.45},
+  OFFLINE:{amp:.18,spin:.01,energy:.12,flow:.05,frac:.05},
+  SLEEP:{amp:.25,spin:.02,energy:.2,flow:.1,frac:.15},
+  SHUTDOWN:{amp:.1,spin:.005,energy:.05,flow:.02,frac:0}};
  const cur={amp:.45,spin:.05,energy:.38,flow:.22,frac:.3};
  let col=[1,.72,.3],spinAngle=0,visible=true;
- let quality=1,frameMs=16,lastT=0,frames=0,lastRewire=0,lastQualityChange=0;
+ const qLock=parseFloat(new URLSearchParams(location.search).get('quality'));
+ let quality=isFinite(qLock)?Math.min(1,Math.max(.35,qLock)):(innerWidth<820?.8:1),frameMs=16,lastT=0,frames=0,lastRewire=0,lastQualityChange=0;
  new IntersectionObserver(e=>visible=e[0].isIntersecting).observe(box);
  function resize(){const r=box.getBoundingClientRect();
-  const dpr=Math.min(devicePixelRatio||1,1.75)*quality; /* tetto DPR: fluido anche 4K */
+  let dpr=Math.min(devicePixelRatio||1,1.75)*quality; /* tetto DPR: fluido anche 4K */
+  /* budget pixel a tutto schermo: il 4K resta nitido senza saturare la GPU */
+  const budget=Math.sqrt(6500000/Math.max(1,r.width*r.height));
+  dpr=Math.min(dpr,Math.max(.5,budget));
   const w=Math.max(2,Math.round(r.width*dpr)),h=Math.max(2,Math.round(r.height*dpr));
   if(cv.width!==w||cv.height!==h){cv.width=w;cv.height=h;gl.viewport(0,0,w,h)}
   return dpr}
@@ -1743,9 +2285,12 @@ if('serviceWorker' in navigator)
   if(U.uMorph)gl.uniform1f(U.uMorph,reduced?.2:.34+.3*Math.sin(t*.1));
   if(U.uSpin)gl.uniform1f(U.uSpin,spinAngle);
   if(U.uAspect)gl.uniform1f(U.uAspect,cv.height/cv.width);
-  if(U.uScale)gl.uniform1f(U.uScale,1.42*Math.min(1,(cv.width/cv.height)*.94));
+  if(U.uScale)gl.uniform1f(U.uScale,1.0*Math.min(1,(cv.width/cv.height)*1.02));
   if(U.uCol)gl.uniform3fv(U.uCol,col);
   if(U.uFlow)gl.uniform1f(U.uFlow,cur.flow);
+  if(U.uBass)gl.uniform1f(U.uBass,audioBands.bass);
+  if(U.uMid)gl.uniform1f(U.uMid,audioBands.mid);
+  if(U.uTreble)gl.uniform1f(U.uTreble,audioBands.treble);
   if(U.uEnergy)gl.uniform1f(U.uEnergy,cur.energy+corePulse*.5)}
  function draw(ms){
   const t=reduced?4.2:ms/1000,dpr=resize();
@@ -1758,7 +2303,11 @@ if('serviceWorker' in navigator)
    upd(B.arc,arcPos);upd(B.arcT,arcT);upd(B.arcSeed,arcSeed);
    upd(B.arcBirth,arcBirth);upd(B.impA,impA);upd(B.impB,impB);
    upd(B.impC,impC);upd(B.impS,impSeed)}
-  gl.clearColor(.012,.009,.004,1);gl.clear(gl.COLOR_BUFFER_BIT);
+  const useBloom=ensureBloom(cv.width,cv.height);
+  gl.bindTexture(gl.TEXTURE_2D,null);
+  if(useBloom){gl.bindFramebuffer(gl.FRAMEBUFFER,bloomFB);
+   gl.viewport(0,0,bloomW,bloomH)}
+  gl.clearColor(.004,.003,.001,1);gl.clear(gl.COLOR_BUFFER_BIT);
   gl.disable(gl.BLEND);
   gl.useProgram(glowP.pr);bind(glowP,'p',B.glow,2);setCommon(glowP,t,dpr);
   gl.drawArrays(gl.TRIANGLES,0,3);unbindAll(glowP);
@@ -1766,37 +2315,78 @@ if('serviceWorker' in navigator)
   const q=quality;
   gl.useProgram(partP.pr);bind(partP,'p',B.part,3);bind(partP,'s',B.partS,1);
   setCommon(partP,t,dpr);
-  gl.uniform1f(partP.U.uSize,1.9*dpr);gl.uniform1f(partP.U.uAlpha,.5);
+  gl.uniform1f(partP.U.uSize,1.75*dpr);gl.uniform1f(partP.U.uAlpha,.44);
   gl.drawArrays(gl.POINTS,0,Math.floor(N_PART*q));unbindAll(partP);
   gl.useProgram(arcP.pr);bind(arcP,'p',B.arc,3);bind(arcP,'aT',B.arcT,1);
   bind(arcP,'aSeed',B.arcSeed,1);bind(arcP,'aBirth',B.arcBirth,1);
-  setCommon(arcP,t,dpr);gl.uniform1f(arcP.U.uAlpha,.36);
+  setCommon(arcP,t,dpr);gl.uniform1f(arcP.U.uAlpha,.3);
   gl.drawArrays(gl.LINES,0,Math.floor(arcVerts*q/2)*2);unbindAll(arcP);
   gl.useProgram(nodeP.pr);bind(nodeP,'p',B.node,3);bind(nodeP,'s',B.nodeS,1);
   setCommon(nodeP,t,dpr);
-  gl.uniform1f(nodeP.U.uSize,3.7*dpr);gl.uniform1f(nodeP.U.uAlpha,.9);
+  gl.uniform1f(nodeP.U.uSize,3.4*dpr);gl.uniform1f(nodeP.U.uAlpha,.86);
   gl.drawArrays(gl.POINTS,0,Math.floor(N_NODE*Math.min(1,q+.15)));unbindAll(nodeP);
   gl.useProgram(impP.pr);bind(impP,'aA',B.impA,3);bind(impP,'aB',B.impB,3);
   bind(impP,'aC',B.impC,3);bind(impP,'s',B.impS,1);
   setCommon(impP,t,dpr);
   gl.uniform1f(impP.U.uSize,4.6*dpr);gl.uniform1f(impP.U.uAlpha,.95);
   gl.uniform1f(impP.U.uFrac,Math.min(1,cur.frac+corePulse*.5));
-  gl.drawArrays(gl.POINTS,0,Math.floor(N_IMP*q));unbindAll(impP)}
+  gl.drawArrays(gl.POINTS,0,Math.floor(N_IMP*q));unbindAll(impP);
+  /* strati: circuiti/geometrie/segmenti concentrici (linee) */
+  gl.useProgram(layerP.pr);bind(layerP,'p',B.layerL,3);bind(layerP,'s',B.layerLS,1);
+  setCommon(layerP,t,dpr);
+  gl.uniform1f(layerP.U.uSize,2.2*dpr);gl.uniform1f(layerP.U.uAlpha,.42);
+  gl.uniform1f(layerP.U.uPoint,0);
+  gl.drawArrays(gl.LINES,0,Math.floor(layerLineSeeds.length*q/2)*2);
+  unbindAll(layerP);
+  /* vie dei circuiti + polvere volumetrica esterna (punti) */
+  gl.useProgram(layerP.pr);bind(layerP,'p',B.layerP,3);bind(layerP,'s',B.layerPS,1);
+  setCommon(layerP,t,dpr);
+  gl.uniform1f(layerP.U.uSize,2.0*dpr);gl.uniform1f(layerP.U.uAlpha,.3);
+  gl.uniform1f(layerP.U.uPoint,1);
+  gl.drawArrays(gl.POINTS,0,Math.floor(layerPtSeeds.length*q));
+  unbindAll(layerP);
+  /* cuore Fresnel volumetrico */
+  gl.useProgram(coreP.pr);bind(coreP,'p',B.core,3);
+  setCommon(coreP,t,dpr);
+  gl.drawArrays(gl.TRIANGLES,0,coreSpherePos.length/3);unbindAll(coreP);
+  /* composizione bloom sullo schermo */
+  if(useBloom){gl.bindFramebuffer(gl.FRAMEBUFFER,null);
+   gl.viewport(0,0,cv.width,cv.height);gl.disable(gl.BLEND);
+   gl.useProgram(bloomP.pr);bind(bloomP,'p',B.glow,2);
+   gl.activeTexture(gl.TEXTURE0);gl.bindTexture(gl.TEXTURE_2D,bloomTex);
+   gl.uniform1i(bloomP.U.uTex,0);
+   gl.uniform2f(bloomP.U.uTexel,1/bloomW,1/bloomH);
+   gl.uniform1f(bloomP.U.uStrength,.55+cur.energy*.38+corePulse*.4);
+   gl.drawArrays(gl.TRIANGLES,0,3);unbindAll(bloomP)}}
  function frame(ms){if(!reduced)requestAnimationFrame(frame);
-  if(!visible||document.hidden||section!=='jarvis')return;
+  if(!visible||document.hidden)return; /* vivo anche dietro i pannelli */
   const dt=lastT?ms-lastT:16;lastT=ms;
-  frameMs=frameMs*.92+Math.min(dt,80)*.08;
-  /* qualità adattiva su FPS reali: scende se lento, risale se c'è margine */
+  frameMs=frameMs*.78+Math.min(dt,250)*.22;
+  /* qualità adattiva su FPS reali, a tempo (non a frame): se il primo
+     fotogramma è lentissimo scende subito, risale se c'è margine */
   frames++;
-  if(frames%90===0&&ms-lastQualityChange>1800){
-   if(frameMs>26&&quality>.45){quality=Math.max(.45,quality-.18);
+  if(!isFinite(qLock)&&ms-lastQualityChange>800){
+   if(frameMs>26&&quality>.5){quality=Math.max(.5,quality-.16);
     lastQualityChange=ms}
-   else if(frameMs<14&&quality<1){quality=Math.min(1,quality+.12);
+   else if(frameMs<13.5&&quality<1){quality=Math.min(1,quality+.1);
     lastQualityChange=ms}}
   const tg=TARGET[state]||TARGET.IDLE,k=reduced?1:.035;
   for(const key in cur)cur[key]+=(tg[key]-cur[key])*k;
   if(!reduced)spinAngle+=cur.spin*Math.min(dt,50)/1000*(1+corePulse*.8);
-  if(!analyser)audioLevel*=.94;
+  if(!analyser){audioLevel*=.94;
+   if(Sound.analyser){ /* bande reali dei suoni di interfaccia */
+    const fr=new Uint8Array(Sound.analyser.frequencyBinCount);
+    Sound.analyser.getByteFrequencyData(fr);
+    const band=(a,b)=>{let tt=0;for(let i=a;i<b&&i<fr.length;i++)tt+=fr[i];
+     return Math.min(1,tt/Math.max(1,(b-a)*255)*2.2)};
+    audioBands={bass:band(1,9),mid:band(9,64),treble:band(64,190)};
+    audioLevel=Math.max(audioLevel,audioBands.mid*.8)}}
+  if(frames%10===0)window.__jarvisPerf={fps:Math.round(1000/Math.max(1,frameMs)),
+   frameMs:+frameMs.toFixed(2),quality:+quality.toFixed(2),tier,
+   canvas:[cv.width,cv.height],state,
+   counts:{particles:N_PART,nodes:N_NODE,arcs:N_ARC,impulses:N_IMP,
+    traces:N_TRACE,layerLines:layerLineSeeds.length/2,
+    layerPoints:layerPtSeeds.length,dust:N_DUST}};
   if(state==='SPEAKING'&&!analyser) /* voce in uscita: pulsazione del parlato */
    audioLevel=Math.max(audioLevel,.34+.26*Math.abs(Math.sin(ms/105))*
     Math.abs(Math.sin(ms/41)));
@@ -1805,6 +2395,8 @@ if('serviceWorker' in navigator)
   col=col.map((c,i)=>{const goal=tc[i]*(1-corePulse*.4)+coreFlash[i]*corePulse*.4;
    return c+(goal-c)*.045});
   draw(ms)}
- if(reduced){draw(4200);setInterval(()=>{if(visible&&section==='jarvis')draw(4200)},1600)}
- else requestAnimationFrame(frame)})();
+ if(reduced){draw(4200);setInterval(()=>{if(visible)draw(4200)},1600)}
+ window.JARVIS_UI={states:CORE_STATES,setState,sound:Sound,
+  perf:()=>window.__jarvisPerf||null};
+ if(!reduced)requestAnimationFrame(frame)})();
 </script></body></html>
